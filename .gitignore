@@ -1,0 +1,9 @@
+# Holds the Gmail app password and the secret. Never commit it.
+.env
+.env.*
+!.env.example
+
+/data/
+/expunge
+*.db
+*.db-*
