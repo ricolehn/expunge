@@ -106,7 +106,7 @@ func (s *Store) tokens(ctx context.Context, where string, args ...any) ([]Token,
 		out = append(out, t)
 		return nil
 	}, `SELECT t.id, t.version, t.label, t.created_at, t.revoked_at, coalesce(t.run_id, ''), coalesce(r.state, '')
-		FROM tokens t LEFT JOIN runs r ON r.id = t.run_id WHERE `+where+` ORDER BY t.created_at, t.id`, args...)
+		FROM tokens t LEFT JOIN runs r ON r.id = t.run_id WHERE `+where+` ORDER BY t.created_at, t.rowid`, args...)
 	return out, err
 }
 

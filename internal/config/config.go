@@ -31,7 +31,7 @@ type Config struct {
 	ExcludedCategories []string
 
 	DailyPerUser int
-	DailyTotal   int
+	DailyTotal   int // 0 rises by itself, see Quota
 	MaxActive    int
 	ReplyWait    time.Duration
 	DeleteAfter  time.Duration
@@ -104,6 +104,14 @@ func (r *reader) number(key string, def, min, max int) int {
 	return n
 }
 
+// auto is a number, or 0 for the word auto and if nothing is set.
+func (r *reader) auto(key string, min, max int) int {
+	if strings.EqualFold(r.text(key, "auto"), "auto") {
+		return 0
+	}
+	return r.number(key, 0, min, max)
+}
+
 // flag accepts only clear answers: a typo in EXPUNGE_DRY_RUN must not start
 // real emails.
 func (r *reader) flag(key string, def bool) bool {
@@ -171,7 +179,7 @@ func Load(get func(string) string) (*Config, error) {
 		OfferUS:            r.flag("EXPUNGE_OFFER_US_BROKERS", false),
 		ExcludedCategories: r.list("EXPUNGE_EXCLUDED_CATEGORIES", "financial-b2b,requires-id"),
 		DailyPerUser:       r.number("EXPUNGE_DAILY_PER_USER", 200, 1, 2000),
-		DailyTotal:         r.number("EXPUNGE_DAILY_TOTAL", 50, 1, 2000),
+		DailyTotal:         r.auto("EXPUNGE_DAILY_TOTAL", 1, 2000),
 		MaxActive:          r.number("EXPUNGE_MAX_ACTIVE_USERS", 2, 1, 50),
 		ReplyWait:          days(r.number("EXPUNGE_REPLY_WAIT_DAYS", 45, 1, 365)),
 		DeleteAfter:        days(r.number("EXPUNGE_DELETE_AFTER_DAYS", 30, 1, 365)),
@@ -222,7 +230,7 @@ func Load(get func(string) string) (*Config, error) {
 	if gmail && c.DailyTotal > 400 {
 		c.Warnings = append(c.Warnings, fmt.Sprintf("EXPUNGE_DAILY_TOTAL is %d: personal Gmail accounts can be blocked at about 500 emails a day, and emails to users count too", c.DailyTotal))
 	}
-	if c.OfferUS && c.DailyTotal < 200 {
+	if c.OfferUS && c.DailyTotal > 0 && c.DailyTotal < 200 {
 		c.Warnings = append(c.Warnings, fmt.Sprintf("EXPUNGE_OFFER_US_BROKERS is on with EXPUNGE_DAILY_TOTAL=%d: a run with US companies takes about %d days to send", c.DailyTotal, (800+c.DailyTotal-1)/c.DailyTotal))
 	}
 	return c, errors.Join(r.errs...)

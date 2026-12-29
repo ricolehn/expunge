@@ -40,10 +40,12 @@ type Worker struct {
 
 	wake     chan struct{}
 	wakeMail chan struct{}
+	wakeTest chan struct{}
 	once     sync.Once
 
 	ready    map[string]bool      // runs whose Delistd files were written by this process
 	failures map[string]*failures // jobs that don't work at the moment
+	trouble  *string              // what the dashboard says about them, nil before the first time
 	unsent   int                  // attempts in a row without reaching the mail server
 
 	mailing sync.Mutex // held while one of Expunge's own emails goes out
@@ -52,6 +54,7 @@ type Worker struct {
 type failures struct {
 	count int
 	retry time.Time
+	last  error
 }
 
 // New connects the parts the way the settings say.
@@ -66,13 +69,18 @@ func New(c *config.Config, s *store.Store, list *brokers.List, log *slog.Logger)
 
 func (w *Worker) init() {
 	w.once.Do(func() {
-		w.wake, w.wakeMail = make(chan struct{}, 1), make(chan struct{}, 1)
+		w.wake, w.wakeMail, w.wakeTest = make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{}, 1)
 		w.ready, w.failures = map[string]bool{}, map[string]*failures{}
 	})
 }
 
-func (w *Worker) now() time.Time      { return w.Store.Now() }
-func (w *Worker) writer() mail.Writer { return mail.Writer{Config: w.Config} }
+func (w *Worker) now() time.Time { return w.Store.Now() }
+
+// Writer composes emails and texts with the dates that apply now.
+func Writer(ctx context.Context, c *config.Config, s *store.Store) (mail.Writer, error) {
+	first, err := s.MetaTime(ctx, store.MetaFirstRequest)
+	return mail.NewWriter(first, c, s.Now()), err
+}
 
 // Wake makes the worker look for something to do now, for example after
 // somebody signed or deleted everything.
@@ -91,6 +99,16 @@ func (w *Worker) Run(ctx context.Context) {
 	w.init()
 	var wg sync.WaitGroup
 	wg.Go(func() { w.loop(ctx, w.wakeMail, w.SendMail) })
+	wg.Go(func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-w.wakeTest:
+				w.testMail(ctx)
+			}
+		}
+	})
 	w.loop(ctx, w.wake, func(ctx context.Context) time.Time {
 		next := w.Step(ctx)
 		select { // whatever just happened may have written an email
@@ -158,7 +176,33 @@ func (w *Worker) Step(ctx context.Context) time.Time {
 			next = earlier(next, at)
 		}
 	}
+	w.report(ctx)
 	return next
+}
+
+const metaTrouble = "trouble"
+
+// Trouble says what doesn't work at the moment, one thing in each line.
+func Trouble(ctx context.Context, s *store.Store) ([]string, error) {
+	v, err := s.Meta(ctx, metaTrouble)
+	return strings.FieldsFunc(v, func(r rune) bool { return r == '\n' }), err
+}
+
+// report keeps the dashboard up to date.
+func (w *Worker) report(ctx context.Context) {
+	var lines []string
+	for _, job := range slices.Sorted(maps.Keys(w.failures)) {
+		lines = append(lines, job+": "+strings.Join(strings.Fields(w.failures[job].last.Error()), " "))
+	}
+	text := strings.Join(lines, "\n")
+	if ctx.Err() != nil || w.trouble != nil && *w.trouble == text {
+		return
+	}
+	if err := w.Store.SetMeta(ctx, metaTrouble, text); err != nil {
+		w.Log.Error("can't store what doesn't work", "error", err)
+		return
+	}
+	w.trouble = &text
 }
 
 func earlier(a, b time.Time) time.Time {
@@ -177,7 +221,7 @@ func (w *Worker) failed(ctx context.Context, job string, err error) time.Time {
 		w.failures[job] = f
 	}
 	f.count++
-	f.retry = w.now().Add(retryJob)
+	f.last, f.retry = err, w.now().Add(retryJob)
 	w.Log.Error("failed, trying again in 10 minutes", "job", job, "error", err)
 	if f.count >= tellAdminAt || errors.Is(err, mailbox.ErrLogin) {
 		// One email a day about everything, because one cause usually stops
@@ -185,13 +229,17 @@ func (w *Worker) failed(ctx context.Context, job string, err error) time.Time {
 		w.tellAdmin(ctx, "failing", "something doesn't work",
 			fmt.Sprintf("This doesn't work at the moment: %s.", strings.Join(slices.Sorted(maps.Keys(w.failures)), "; ")),
 			fmt.Sprintf("The last error was: %v", err),
-			"Expunge keeps trying every 10 minutes. The log and “expunge check” may tell you more.")
+			"Expunge keeps trying every 10 minutes. The dashboard tells you when it works again.")
 	}
 	return f.retry
 }
 
 func (w *Worker) tellAdmin(ctx context.Context, topic, subject string, paragraphs ...string) {
-	if err := w.Store.NotifyAdmin(ctx, w.Config.AdminEmail, topic, w.writer().Admin(subject, paragraphs...)); err != nil {
+	if w.Config.DryRun {
+		return // nothing is sent, and it would be old news when that changes
+	}
+	message := mail.Writer{Config: w.Config}.Admin(subject, paragraphs...)
+	if err := w.Store.NotifyAdmin(ctx, w.Config.AdminEmail, topic, message); err != nil {
 		w.Log.Error("can't store an email to the admin", "error", err)
 	}
 }
@@ -218,6 +266,10 @@ func Select(c *config.Config, list *brokers.List, country string, us bool) []bro
 
 // queue starts whoever is next, and tells the others that they have to wait.
 func (w *Worker) queue(ctx context.Context) (time.Time, error) {
+	writer, err := Writer(ctx, w.Config, w.Store)
+	if err != nil {
+		return time.Time{}, err
+	}
 	for {
 		r, err := w.Store.Promote(ctx, w.Config.MaxActive, w.Config.DryRun, w.plan, func(r *store.Run, _ string) store.Message {
 			total, us := 0, 0
@@ -227,7 +279,7 @@ func (w *Worker) queue(ctx context.Context) (time.Time, error) {
 					us++
 				}
 			}
-			return w.writer().Started(r, total, us, w.now())
+			return writer.Started(r, total, us)
 		})
 		if err != nil {
 			return time.Time{}, err
@@ -237,7 +289,7 @@ func (w *Worker) queue(ctx context.Context) (time.Time, error) {
 		}
 		w.Log.Info("run started", "run", r.ID, "dry_run", r.DryRun)
 	}
-	return time.Time{}, w.Store.NotifyQueued(ctx, w.writer().Queued)
+	return time.Time{}, w.Store.NotifyQueued(ctx, writer.Queued)
 }
 
 // limitMargin keeps Delistd's own daily limit a little above ours. It only has
@@ -379,7 +431,7 @@ func (w *Worker) remove(ctx context.Context) (time.Time, error) {
 		return time.Time{}, err
 	}
 	for _, id := range old {
-		if err := w.Store.Delete(ctx, id); err != nil && !errors.Is(err, store.ErrState) {
+		if err := w.Store.Expire(ctx, id); err != nil && !errors.Is(err, store.ErrState) {
 			return time.Time{}, err
 		}
 	}

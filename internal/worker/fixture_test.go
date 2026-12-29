@@ -185,31 +185,36 @@ func compose(secret *string) store.Compose {
 	}
 }
 
-// draft fills in the form for somebody and returns the run and the secret of
-// the confirmation link.
-func (f *fixture) draft(name string) (id, secret string) {
+// form fills in the form for somebody and returns the run.
+func (f *fixture) form(name string, us bool) string {
 	f.Helper()
 	ctx, s := f.Context(), f.w.Store
-	_, token, err := s.CreateToken(ctx, name)
+	token, err := s.CreateToken(ctx, name)
 	f.ok(err)
-	session, err := s.Login(ctx, token, f.cfg.DryRun)
+	session, err := s.Login(ctx, token.Link)
 	f.ok(err)
+	f.ok(s.SaveDetails(ctx, token.ID, f.details(name), f.cfg.DryRun))
 	r, err := s.Session(ctx, session)
 	f.ok(err)
-	f.ok(s.SaveDetails(ctx, r.ID, f.details(name)))
-	f.ok(s.Submit(ctx, r.ID, compose(&secret)))
-	return r.ID, secret
+	f.ok(s.ChooseUS(ctx, r.ID, us))
+	return r.ID
 }
 
-// person takes somebody through every step up to the signature.
+// sign does everything but the confirmation, and returns the secret of the
+// link for that.
+func (f *fixture) sign(id string) (secret string) {
+	f.Helper()
+	r := f.run(id)
+	f.ok(f.w.Store.Sign(f.Context(), id, r.Details.FullName(), "I authorize.", r.US, f.cfg.DryRun, compose(&secret)))
+	return secret
+}
+
+// person takes somebody through every step up to the queue.
 func (f *fixture) person(name string, us bool) string {
 	f.Helper()
-	ctx, s := f.Context(), f.w.Store
-	id, secret := f.draft(name)
-	_, err := s.ConfirmEmail(ctx, secret)
+	id := f.form(name, us)
+	_, err := f.w.Store.ConfirmEmail(f.Context(), f.sign(id))
 	f.ok(err)
-	f.ok(s.ChooseUS(ctx, id, us))
-	f.ok(s.Sign(ctx, id, name+" Test-Surname", "I authorize.", us))
 	return id
 }
 

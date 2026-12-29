@@ -18,25 +18,22 @@ import (
 // authorization.
 func TestNothingWithoutConfirmationAndSignature(t *testing.T) {
 	f := setup(t, 6, 0, nil)
-	ctx, s := t.Context(), f.w.Store
-	f.draft("Alice") // never confirms
-	id, secret := f.draft("Bob")
-	f.pass(12 * time.Hour)
-	if _, err := s.ConfirmEmail(ctx, secret); err != nil { // never signs
-		t.Fatal(err)
-	}
-	f.pass(3 * day)
+	f.form("Alice", false) // never signs
+	id := f.form("Bob", false)
+	secret := f.sign(id) // doesn't confirm for a while
+	f.pass(36 * time.Hour)
 	if len(f.sent) != 0 {
 		t.Fatalf("%d emails to brokers", len(f.sent))
 	}
-	if len(f.userMail("Alice")) != 1 || len(f.userMail("Bob")) != 1 {
-		t.Error("the confirmation emails didn't go out, so the test proves nothing")
+	if len(f.userMail("Alice")) != 0 || len(f.userMail("Bob")) != 1 {
+		t.Error("the confirmation email didn't go out, so the test proves nothing")
 	}
 
-	f.ok(s.Sign(ctx, id, "Bob Test-Surname", "I authorize.", false))
+	_, err := f.w.Store.ConfirmEmail(t.Context(), secret)
+	f.ok(err)
 	f.until("sent", day, func() bool { return f.state(id) == store.StateWaiting })
-	if len(f.sent) != 6 {
-		t.Errorf("%d emails after the signature, want 6", len(f.sent))
+	if len(f.sent) != 6 || len(f.to(id)) != 6 {
+		t.Errorf("%d emails after the confirmation, %d of them for Bob, want 6", len(f.sent), len(f.to(id)))
 	}
 }
 

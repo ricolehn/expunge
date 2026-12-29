@@ -851,10 +851,10 @@ func TestExpire(t *testing.T) {
 // taken over.
 func TestStartForReal(t *testing.T) {
 	f := open(t)
+	f.is(f.StartForReal(f.ctx, f.form("bob@private.example", true).ID), ErrState) // can still change everything
 	id, secret := f.draft("alice@private.example", true)
 	_, err := f.ConfirmEmail(f.ctx, secret)
 	f.ok(err)
-	f.is(f.StartForReal(f.ctx, id), ErrState) // not over yet
 	_, err = f.Promote(f.ctx, 1, false, func(*Run) []brokers.Broker { return list(2, "eu") }, plain)
 	f.ok(err)
 	f.ok(f.SimulateSending(f.ctx, id, []string{"eu-000", "eu-001"}))

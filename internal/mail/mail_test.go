@@ -2,7 +2,10 @@ package mail
 
 import (
 	"errors"
+	"fmt"
 	"net/url"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -22,17 +25,17 @@ func setup(t *testing.T) (Writer, *testmail.Gmail, *Sender) {
 	base, _ := url.Parse("https://expunge.example.com/")
 	c := &config.Config{BaseURL: base, AdminEmail: "you@example.com", OperatorName: "Olivia Operator", DailyPerUser: 200, DailyTotal: 400, MaxActive: 2,
 		ReplyWait: 45 * 24 * time.Hour, DeleteAfter: 30 * 24 * time.Hour}
-	return Writer{Config: c}, g, &Sender{Host: g.Host, Port: g.SMTPPort, Login: g.Address, Password: g.Password, ReplyTo: c.AdminEmail, Domain: base.Host, TLS: testTLS(g)}
+	return NewWriter(time.Time{}, c, day), g, &Sender{Host: g.Host, Port: g.SMTPPort, Login: g.Address, Password: g.Password, ReplyTo: c.AdminEmail, Domain: base.Host, TLS: testTLS(g)}
 }
 
 func run() *store.Run {
-	return &store.Run{ID: "r", Tag: "k7m2q9tz", Details: person.Details{FirstName: "Zoë", LastName: "Müller", Country: "DE", Email: "zoe@private.example"},
+	return &store.Run{ID: "r", Tag: "k7m2q9tz", Link: "PERSONAL", Details: person.Details{FirstName: "Zoë", LastName: "Müller", Country: "DE", Email: "zoe@private.example"},
 		StartedAt: day, SentAt: day.Add(48 * time.Hour), FinishedAt: day.Add(47 * 24 * time.Hour)}
 }
 
 func TestSend(t *testing.T) {
 	w, g, s := setup(t)
-	m := store.Mail{ID: 7, Tag: "k7m2q9tz", Kind: store.KindStarted, To: "zoe@private.example", CreatedAt: day, Message: w.Started(run(), 231, 0, day)}
+	m := store.Mail{ID: 7, Tag: "k7m2q9tz", Kind: store.KindStarted, To: "zoe@private.example", CreatedAt: day, Message: w.Started(run(), 231, 0)}
 	if err := s.Send(t.Context(), m); err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +54,7 @@ func TestSend(t *testing.T) {
 		t.Error("the header with the tag is missing")
 	}
 	for _, version := range []string{e.Text, strings.NewReplacer("&#39;", "'", "&#34;", `"`).Replace(e.HTML)} {
-		for _, want := range []string{"Hello Zoë,", "231 companies", why, whyLong, "27 February 2027", "US companies: no", "https://expunge.example.com/"} {
+		for _, want := range []string{"Hello Zoë,", "231 companies", why, whyLong, "27 February 2027", "US companies: no", "https://expunge.example.com/t/PERSONAL"} {
 			if !strings.Contains(version, want) {
 				t.Errorf("%q is missing in\n%.300s…", want, version)
 			}
@@ -66,24 +69,24 @@ const (
 )
 
 func TestWhy(t *testing.T) {
-	c := &config.Config{ReplyWait: 45 * 24 * time.Hour, DailyPerUser: 200, DailyTotal: 400, MaxActive: 2}
-	for _, companies := range []int{214, 822} { // the fewest without and the most with US companies
-		if title, text := Why(c, companies); title != why || text != whyLong {
-			t.Errorf("%s\n%s", title, text)
+	c := &config.Config{ReplyWait: 45 * 24 * time.Hour, DailyPerUser: 200, MaxActive: 2}
+	about := func(first time.Time, companies int, wantTitle, wantText string) {
+		t.Helper()
+		if title, text := NewWriter(first, c, day).Why(companies); title != wantTitle || !strings.HasPrefix(text, wantText) {
+			t.Errorf("%s\n%s\nwant %s\n%s", title, text, wantTitle, wantText)
 		}
 	}
-	c.DailyTotal = 50 // the first week
-	if title, text := Why(c, 231); title != "Why does this take about 8 weeks?" || !strings.HasPrefix(text, "Sending your requests takes up to 10 days.") {
-		t.Errorf("%s\n%s", title, text)
+	old := day.AddDate(0, 0, -30)               // the warm-up is over
+	for _, companies := range []int{214, 822} { // the fewest without and the most with US companies
+		about(old, companies, why, whyLong)
 	}
+	about(time.Time{}, 231, "Why does this take about 8 weeks?", "Sending your requests takes up to 9 days.") // the first run of all
 	c.MaxActive = 1
-	if title, text := Why(c, 231); title != why || text != whyLong {
-		t.Errorf("%s\n%s", title, text)
-	}
-	c.ReplyWait = 60 * 24 * time.Hour
-	if title, text := Why(c, 231); title != "Why does this take about 9 weeks?" || !strings.Contains(text, "We wait 60 days") {
-		t.Errorf("%s\n%s", title, text)
-	}
+	about(time.Time{}, 231, why, whyLong)
+	c.MaxActive, c.DailyTotal = 2, 50
+	about(old, 231, "Why does this take about 8 weeks?", "Sending your requests takes up to 10 days.")
+	c.DailyTotal, c.ReplyWait = 400, 60*24*time.Hour
+	about(old, 231, "Why does this take about 9 weeks?", strings.Replace(whyLong, "45", "60", 1))
 }
 
 func TestSendErrors(t *testing.T) {
@@ -173,30 +176,111 @@ func TestSummary(t *testing.T) {
 	}
 }
 
+// A test run shows what the result will look like, and says that it isn't one.
 func TestDrySummary(t *testing.T) {
 	w, _, _ := setup(t)
 	r := run()
 	r.DryRun = true
-	m := w.Summary(r, results.Summarize([]store.Request{{Name: "Acme", State: store.RequestSent}, {Name: "Bravo", State: store.RequestSent}}))
-	for _, want := range []string{"No company was contacted", "2 companies", "Acme, Bravo"} {
+	m := w.Summary(r, results.Summarize([]store.Request{{Name: "Acme", State: store.RequestSent, Result: string(results.Deleted)}, {Name: "Bravo", State: store.RequestSent, Result: string(results.NoResponse)}}))
+	for _, want := range []string{"No company was contacted.", "would have written to 2 companies", "The answers below are made up", "Deleted:                           1\n", "Deleted (1)\n"} {
 		if !strings.Contains(m.Text, want) {
 			t.Errorf("%q is missing in\n%s", want, m.Text)
 		}
 	}
-	if strings.Contains(m.Text, "No response") {
-		t.Error("a test run reports results")
+	if m.Subject != "Your Expunge test run is complete" {
+		t.Errorf("subject %q", m.Subject)
 	}
 }
 
-func TestSendingDays(t *testing.T) {
-	for _, tt := range []struct{ perUser, total, active, n, want int }{
-		{200, 400, 2, 231, 2}, {200, 400, 2, 795, 4}, {200, 400, 2, 821, 5}, // as in the plan
-		{200, 50, 1, 231, 5}, {200, 50, 1, 795, 16}, // week 1
-		{200, 50, 2, 1, 1},
-	} {
-		c := &config.Config{DailyPerUser: tt.perUser, DailyTotal: tt.total, MaxActive: tt.active}
-		if got := SendingDays(c, tt.n); got != tt.want {
-			t.Errorf("%+v: %d days", tt, got)
+// The answer to "is my data gone?" comes first, with all the numbers.
+func TestSummaryAnswersTheQuestion(t *testing.T) {
+	w, _, _ := setup(t)
+	m := w.Summary(run(), exampleResults("https://acme.example/form"))
+	for _, want := range []string{"74 of 231 companies say your data is gone", "14 companies want something from you", "https://expunge.example.com/t/PERSONAL"} {
+		if !strings.Contains(m.Text, want) {
+			t.Errorf("%q is missing in\n%.1500s", want, m.Text)
+		}
+	}
+	if !strings.Contains(m.HTML, "74 of 231 companies say your data is gone.</div>") {
+		t.Error("the preview in the inbox doesn't say it")
+	}
+	at := -1
+	for _, a := range results.Answers {
+		i := strings.Index(m.HTML, a.Title(true))
+		if i <= at {
+			t.Errorf("%q is missing or in the wrong place", a.Title(true))
+		}
+		at = i
+	}
+	if w := regexp.MustCompile(`<td class="(gone|yours|refused|unclear)" width="(\d+)%"`).FindAllStringSubmatch(m.HTML, -1); len(w) != 4 {
+		t.Errorf("the bar has %d parts: %v", len(w), w)
+	} else {
+		sum := 0
+		for _, p := range w {
+			n, _ := strconv.Atoi(p[2])
+			sum += n
+		}
+		if sum != 100 {
+			t.Errorf("the bar is %d%% wide", sum)
+		}
+	}
+}
+
+// Gmail cuts off emails above about 100 KB, and the largest run has more than
+// 800 companies.
+func TestLongestSummary(t *testing.T) {
+	w, _, _ := setup(t)
+	var all []store.Request
+	for i := range 830 {
+		q := store.Request{Name: fmt.Sprintf("Quite A Long Company Name %d Ltd.", i), State: store.RequestSent, Result: string(results.Groups[i%len(results.Groups)]), US: i > 250}
+		if i%len(results.Groups) == 4 {
+			q.ResultURL = "https://www.quite-a-long-company-name.example/privacy/opt-out-form?id=" + strconv.Itoa(i)
+		}
+		all = append(all, q)
+	}
+	if n := len(w.Summary(run(), results.Summarize(all)).HTML); n > 100_000 {
+		t.Errorf("%d bytes", n)
+	}
+}
+
+// The admin gets every kind once. Nothing in there may lead anywhere real.
+func TestExamples(t *testing.T) {
+	w, g, s := setup(t)
+	w.Config.Mail = config.Mail{Address: g.Address}
+	all := w.Examples()
+	if len(all) != 6 {
+		t.Fatalf("%d kinds", len(all))
+	}
+	x, err := s.Open(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, e := range all {
+		if err := x.Send(store.Mail{ID: int64(i), Kind: store.KindAdmin, To: "admin@operator.example", CreatedAt: day, Message: e.Message}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := x.Close(); err != nil {
+		t.Error(err)
+	}
+	got, ids := g.To("admin@operator.example"), map[string]bool{}
+	for i, e := range got {
+		ids[e.MessageID] = true
+		if !strings.HasPrefix(e.Subject, fmt.Sprintf("Example %d of 6: ", i+1)) || !strings.HasPrefix(e.Text, fmt.Sprintf("*** Example %d of 6.", i+1)) || !strings.Contains(e.HTML, fmt.Sprintf(">Example %d of 6.", i+1)) {
+			t.Errorf("not marked as an example: %q\n%.200s", e.Subject, e.Text)
+		}
+		for _, l := range regexp.MustCompile(`https?://[^\s"<)]+`).FindAllString(e.Text+e.HTML, -1) {
+			if l != "https://expunge.example.com/example" {
+				t.Errorf("%s has a link to %s", e.Subject, l)
+			}
+		}
+	}
+	if len(got) != 6 || len(ids) != 6 {
+		t.Errorf("%d emails with %d different Message-IDs", len(got), len(ids))
+	}
+	for i, want := range []string{"Is this your email address?", "You are number 2 in the queue", "Expunge is now asking 231 companies", "74 of 231", "This is what a notice looks like", "Dear Example Company privacy team"} {
+		if !strings.Contains(all[i].Message.Text, want) {
+			t.Errorf("%s: %q is missing in\n%s", all[i].Name, want, all[i].Message.Text)
 		}
 	}
 }

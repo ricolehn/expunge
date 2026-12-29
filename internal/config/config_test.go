@@ -32,7 +32,7 @@ func TestDefaults(t *testing.T) {
 	if !c.DryRun {
 		t.Error("dry run is not on by default")
 	}
-	if c.DailyPerUser != 200 || c.DailyTotal != 50 || c.MaxActive != 2 {
+	if c.DailyPerUser != 200 || c.DailyTotal != 0 || c.MaxActive != 2 {
 		t.Errorf("limits: %d per person, %d in total, %d active", c.DailyPerUser, c.DailyTotal, c.MaxActive)
 	}
 	if c.ReplyWait != 45*24*time.Hour || c.DeleteAfter != 30*24*time.Hour {
@@ -66,6 +66,7 @@ func TestProblems(t *testing.T) {
 		{"EXPUNGE_BROKER_REGIONS", "eu,us", "EXPUNGE_OFFER_US_BROKERS"},
 		{"EXPUNGE_DAILY_PER_USER", "0", "whole number"},
 		{"EXPUNGE_DAILY_TOTAL", "many", "whole number"},
+		{"EXPUNGE_DAILY_TOTAL", "0", "whole number"},
 	} {
 		if _, err := load(map[string]string{tt.key: tt.value}); err == nil || !strings.Contains(err.Error(), tt.want) || !strings.Contains(err.Error(), tt.key) {
 			t.Errorf("%s=%q: %v, want something about %q", tt.key, tt.value, err, tt.want)
@@ -88,6 +89,19 @@ func TestRealEmailsNeedMore(t *testing.T) {
 	}
 	if c, err := load(map[string]string{"EXPUNGE_DRY_RUN": "false"}); err != nil || c.DryRun {
 		t.Errorf("dry run %v, %v", c.DryRun, err)
+	}
+}
+
+func TestDailyTotal(t *testing.T) {
+	for v, want := range map[string]int{"": 0, "auto": 0, " Auto ": 0, "50": 50, "400": 400} {
+		if c, err := load(map[string]string{"EXPUNGE_DAILY_TOTAL": v}); err != nil || c.DailyTotal != want || len(c.Warnings) != 0 {
+			t.Errorf("%q: %d, %v, %v", v, c.DailyTotal, err, c.Warnings)
+		}
+	}
+	for _, change := range []map[string]string{{"EXPUNGE_DAILY_TOTAL": "450"}, {"EXPUNGE_DAILY_TOTAL": "50", "EXPUNGE_OFFER_US_BROKERS": "true"}} {
+		if c, err := load(change); err != nil || len(c.Warnings) != 1 {
+			t.Errorf("%v: %v, %v", change, err, c.Warnings)
+		}
 	}
 }
 
@@ -130,7 +144,7 @@ func TestEnvExample(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the example doesn't load: %v", err)
 	}
-	if !c.DryRun || c.OfferUS || c.DailyTotal != 50 {
+	if !c.DryRun || c.OfferUS || c.DailyTotal != 0 {
 		t.Errorf("the example starts with dry run %v, US companies %v, %d a day", c.DryRun, c.OfferUS, c.DailyTotal)
 	}
 }

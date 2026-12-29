@@ -30,7 +30,7 @@ func TestRestartAfterEveryEmail(t *testing.T) {
 	for i := 1; i < len(f.sent); i++ {
 		want := emailGap
 		if i%batchSize == 0 {
-			want = f.w.interval(1) - time.Duration(batchSize-1)*emailGap
+			want = f.w.interval(f.cfg.DailyTotal, 1) - time.Duration(batchSize-1)*emailGap
 		}
 		if gap := f.sent[i].at.Sub(f.sent[i-1].at); gap < want {
 			t.Errorf("%v between emails %d and %d, want at least %v", gap, i-1, i, want)

@@ -61,13 +61,13 @@ func (w *Worker) pause(ctx context.Context, d time.Duration, why string) error {
 	w.tellAdmin(ctx, "paused", "sending is paused",
 		fmt.Sprintf("Expunge has stopped sending requests until %s UTC. The reason: %s.", until.UTC().Format("2 January 2006, 15:04"), why),
 		"It continues by itself after that. Nothing gets lost, and no company is contacted twice.",
-		"If you have fixed the cause, you can continue earlier with: docker compose exec expunge expunge resume")
+		"If you have fixed the cause, you can continue earlier with “Continue now” on the dashboard.")
 	return errors.Join(w.Store.SetMeta(ctx, metaPausedWhy, why), w.Store.SetMetaTime(ctx, metaPausedUntil, until))
 }
 
 // interval is the time from one batch to the next.
-func (w *Worker) interval(active int) time.Duration {
-	perDay := min(w.Config.DailyTotal, w.Config.DailyPerUser*active)
+func (w *Worker) interval(total, active int) time.Duration {
+	perDay := min(total, w.Config.DailyPerUser*active)
 	return 24 * time.Hour * time.Duration(min(batchSize, perDay)) / time.Duration(perDay)
 }
 
@@ -98,6 +98,12 @@ func (w *Worker) send(ctx context.Context) (time.Time, error) {
 		return p.Next, err
 	}
 
+	first, err := w.Store.MetaTime(ctx, store.MetaFirstRequest)
+	if err != nil {
+		return time.Time{}, err
+	}
+	total := w.Config.Quota(first).Total(w.now())
+
 	// Take turns: begin with whoever comes after the last one.
 	for i, r := range runs {
 		if r.ID == p.Last {
@@ -113,7 +119,7 @@ func (w *Worker) send(ctx context.Context) (time.Time, error) {
 			errs = append(errs, fmt.Errorf("run %s: %w", r.ID, err)) // the other person goes on
 			continue
 		}
-		q, err := w.Store.Claim(ctx, r.ID, store.Limits{PerPerson: w.Config.DailyPerUser, Total: w.Config.DailyTotal})
+		q, err := w.Store.Claim(ctx, r.ID, store.Limits{PerPerson: w.Config.DailyPerUser, Total: total})
 		switch {
 		case errors.Is(err, store.ErrNothingDue):
 			done, err := w.Store.FinishSending(ctx, r.ID)
@@ -134,7 +140,7 @@ func (w *Worker) send(ctx context.Context) (time.Time, error) {
 		}
 
 		if p.Left <= 0 {
-			p.Left, p.Begun = min(batchSize, w.Config.DailyTotal), w.now()
+			p.Left, p.Begun = min(batchSize, total), w.now()
 		}
 		p.Left--
 		p.Last = r.ID
@@ -144,7 +150,7 @@ func (w *Worker) send(ctx context.Context) (time.Time, error) {
 		wait := func(until time.Time) error {
 			p.Next = later(w.now().Add(emailGap), until)
 			if p.Left == 0 {
-				p.Next = later(p.Next, p.Begun.Add(w.interval(len(runs))))
+				p.Next = later(p.Next, p.Begun.Add(w.interval(total, len(runs))))
 			}
 			return w.setPace(sending, p)
 		}

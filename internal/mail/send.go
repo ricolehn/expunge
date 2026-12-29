@@ -39,8 +39,18 @@ type Sender struct {
 	TLS      *tls.Config
 }
 
-// connect opens a connection and logs in.
-func (s *Sender) connect(ctx context.Context) (*smtp.Client, error) {
+// Session is a connection that is logged in and can send several emails.
+type Session struct {
+	s    *Sender
+	c    *smtp.Client
+	conn net.Conn
+}
+
+// patience is how long the mail server may take for the login or an email.
+const patience = 2 * time.Minute
+
+// Open connects and logs in.
+func (s *Sender) Open(ctx context.Context) (*Session, error) {
 	conf := &tls.Config{}
 	if s.TLS != nil {
 		conf = s.TLS.Clone()
@@ -51,8 +61,7 @@ func (s *Sender) connect(ctx context.Context) (*smtp.Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	// one deadline for the whole conversation
-	_ = conn.SetDeadline(time.Now().Add(2 * time.Minute))
+	_ = conn.SetDeadline(time.Now().Add(patience))
 	var c *smtp.Client
 	if s.Port == 465 {
 		c = smtp.NewClient(tls.Client(conn, conf))
@@ -68,7 +77,13 @@ func (s *Sender) connect(ctx context.Context) (*smtp.Client, error) {
 		}
 		return nil, safe(err)
 	}
-	return c, nil
+	return &Session{s, c, conn}, nil
+}
+
+// Close says goodbye.
+func (x *Session) Close() error {
+	defer func() { _ = x.c.Close() }()
+	return x.c.Quit()
 }
 
 // safe keeps the server's own words out of the log, because they can repeat
@@ -83,25 +98,31 @@ func safe(err error) error {
 
 // Check connects and logs in without sending anything.
 func (s *Sender) Check(ctx context.Context) error {
-	c, err := s.connect(ctx)
+	x, err := s.Open(ctx)
 	if err != nil {
 		return err
 	}
-	return c.Quit()
+	return x.Close()
 }
 
 // Send sends one email.
 func (s *Sender) Send(ctx context.Context, m store.Mail) error {
-	body, err := s.build(m)
+	x, err := s.Open(ctx)
 	if err != nil {
 		return err
 	}
-	c, err := s.connect(ctx)
+	defer func() { _ = x.Close() }()
+	return x.Send(m)
+}
+
+// Send sends one of several emails.
+func (x *Session) Send(m store.Mail) error {
+	body, err := x.s.build(m)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = c.Close() }()
-	if err := c.SendMail(s.Login, []string{m.To}, bytes.NewReader(body)); err != nil {
+	_ = x.conn.SetDeadline(time.Now().Add(patience))
+	if err := x.c.SendMail(x.s.Login, []string{m.To}, bytes.NewReader(body)); err != nil {
 		var se *smtp.SMTPError
 		// 5.4.5 is Gmail's daily limit, which passes
 		if errors.As(err, &se) && se.Code >= 500 && se.EnhancedCode != (smtp.EnhancedCode{5, 4, 5}) {
@@ -109,7 +130,6 @@ func (s *Sender) Send(ctx context.Context, m store.Mail) error {
 		}
 		return safe(err)
 	}
-	_ = c.Quit()
 	return nil
 }
 

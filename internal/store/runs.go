@@ -320,16 +320,16 @@ func (s *Store) StartOver(ctx context.Context, id string) error {
 	})
 }
 
-// StartForReal turns a test run that is over into the draft of a real one,
-// with the same details. The person still has to sign and to confirm their
-// address, because nothing of the test run counts for that.
+// StartForReal replaces a test run with the draft of a real one that has the
+// same details. The person still has to sign and to confirm their address,
+// because nothing of the test run counts for that.
 func (s *Store) StartForReal(ctx context.Context, id string) error {
 	err := s.tx(ctx, func(tx *sql.Tx) error {
 		r, err := s.runIn(tx, id)
 		if err != nil {
 			return err
 		}
-		if !r.DryRun || !r.Over() || r.Deleting || !r.Details.Complete() {
+		if !r.DryRun || r.SignedAt.IsZero() || r.Deleting || !r.Details.Complete() {
 			return ErrState
 		}
 		next := shortID(10)

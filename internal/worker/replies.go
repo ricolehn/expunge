@@ -170,11 +170,18 @@ func (w *Worker) finish(ctx context.Context, r *store.Run) error {
 	if err != nil {
 		return err
 	}
+	if r.DryRun {
+		requests = results.Pretend(requests, w.Config.URL("example"))
+	}
 	s := results.Summarize(requests)
 	if !r.DryRun && !s.Settled && w.now().Before(r.SentAt.Add(w.Config.ReplyWait)) {
 		return nil
 	}
-	err = w.Store.Complete(ctx, r.ID, s.Totals(), func(r *store.Run, _ string) store.Message { return w.writer().Summary(r, s) })
+	writer, err := Writer(ctx, w.Config, w.Store)
+	if err != nil {
+		return err
+	}
+	err = w.Store.Complete(ctx, r.ID, s.Totals(), func(r *store.Run, _ string) store.Message { return writer.Summary(r, s) })
 	if errors.Is(err, store.ErrState) { // cancelled or deleted a moment ago
 		return nil
 	}

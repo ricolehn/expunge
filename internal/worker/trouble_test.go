@@ -274,7 +274,7 @@ func TestDeletionWaitsForTheMailbox(t *testing.T) {
 // Its copy must not stay behind in the mailbox.
 func TestDeletionDuringAnEmail(t *testing.T) {
 	for name, prepare := range map[string]func(f *fixture) string{
-		"the first one": func(f *fixture) string { id, _ := f.draft("Alice"); return id },
+		"the first one": func(f *fixture) string { id := f.form("Alice", false); f.sign(id); return id },
 		"the summary": func(f *fixture) string {
 			id := f.person("Alice", false)
 			f.until("sent", day, func() bool { return f.state(id) == store.StateWaiting })
@@ -444,6 +444,17 @@ func TestDryRun(t *testing.T) {
 	if totals, _ := f.w.Store.AllTotals(t.Context()); totals.Runs != 0 {
 		t.Errorf("a dry run counts in the totals: %+v", totals)
 	}
+	// The person sees what a real result looks like, but it isn't stored.
+	if !strings.Contains(shown[0].Text, "of 75 companies say your data is gone") || strings.Contains(shown[0].Text, "\n0 of 75") {
+		t.Errorf("no example of a result:\n%.600s", shown[0].Text)
+	}
+	requests, err := f.w.Store.Requests(t.Context(), id)
+	f.ok(err)
+	for _, q := range requests {
+		if q.Result != "" {
+			t.Fatalf("a made-up answer is stored: %+v", q)
+		}
+	}
 	f.skip(30*day + time.Hour)
 	f.until("deleted", time.Hour, func() bool { return f.state(id) == store.StateDeleted })
 	if left := f.traces("alice", "Test-Surname"); len(left) > 0 {
@@ -457,7 +468,8 @@ func TestBackToDryRun(t *testing.T) {
 	f := setup(t, 6, 0, nil)
 	alice := f.person("Alice", false)
 	f.until("two sent", day, func() bool { return len(f.sent) == 2 })
-	carol, _ := f.draft("Carol") // her confirmation email hasn't gone out yet
+	carol := f.form("Carol", false)
+	f.sign(carol) // her confirmation email hasn't gone out yet
 	f.cfg.DryRun = true
 	f.restart()
 	bob := f.person("Bob", false)
