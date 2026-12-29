@@ -387,10 +387,12 @@ func TestConfirmationLink(t *testing.T) {
 
 	var second, third string
 	f.is(f.ResendConfirmation(f.ctx, id, plain), ErrTooMany) // too soon
-	f.now = f.now.Add(2 * time.Minute)
 	f.ok(f.ChangeEmail(f.ctx, id, "alice@private.example", link(&second)))
 	_, err := f.ConfirmEmail(f.ctx, first) // went to the mistyped address
 	f.is(err, ErrNotFound)
+	f.is(f.ChangeEmail(f.ctx, id, "Alice@private.example", plain), ErrTooMany) // the same one
+	_, err = f.Confirmation(f.ctx, second)
+	f.ok(err)
 
 	f.now = f.now.Add(49 * time.Hour)
 	_, err = f.ConfirmEmail(f.ctx, second)
@@ -407,7 +409,7 @@ func TestConfirmationLink(t *testing.T) {
 		f.ok(err)
 		f.now = f.now.Add(time.Minute)
 	}
-	if r.ID != id || r.State != StateQueued || r.Details.Email != "alice@private.example" || !r.QueuedAt.Equal(r.ConfirmedAt) {
+	if r.ID != id || r.State != StateQueued || r.Details.Email != "Alice@private.example" || !r.QueuedAt.Equal(r.ConfirmedAt) {
 		t.Errorf("confirmed %+v", r)
 	}
 	f.is(f.ResendConfirmation(f.ctx, id, plain), ErrState)
@@ -440,6 +442,30 @@ func TestConfirmationLink(t *testing.T) {
 	if sent != 5 {
 		t.Errorf("%d confirmation emails in 40 minutes, want 5", sent)
 	}
+
+	// Then even a corrected address has to wait, but it isn't forgotten, and
+	// the mistyped one can't confirm anything any more.
+	id, _ = f.draft("carol@private.example", false)
+	var wrong string
+	for i := range 4 {
+		f.ok(f.ChangeEmail(f.ctx, id, fmt.Sprintf("crol%d@private.example", i), link(&wrong)))
+	}
+	f.is(f.ChangeEmail(f.ctx, id, "carol@private.example", plain), ErrTooMany)
+	if r, _ := f.Run(f.ctx, id); r.Details.Email != "carol@private.example" || !r.Unconfirmed() {
+		t.Errorf("the corrected address is lost: %+v", r)
+	}
+	_, err = f.ConfirmEmail(f.ctx, wrong)
+	f.is(err, ErrNotFound)
+	for m, err := f.DueMail(f.ctx); err == nil; m, err = f.DueMail(f.ctx) {
+		if strings.HasPrefix(m.To, "crol") {
+			t.Errorf("an email still goes to %s", m.To)
+		}
+		f.ok(f.MailSent(f.ctx, m.ID))
+	}
+	f.now = f.now.Add(25 * time.Hour)
+	f.ok(f.ResendConfirmation(f.ctx, id, link(&third)))
+	_, err = f.ConfirmEmail(f.ctx, third)
+	f.ok(err)
 }
 
 func TestOnePersonOneRun(t *testing.T) {
@@ -687,6 +713,32 @@ func TestClaim(t *testing.T) {
 	}
 	if p, _ := f.Progress(f.ctx, id); p.Total != 3 || p.Done != 2 {
 		t.Errorf("progress %+v", p)
+	}
+}
+
+// The daily limit rises from the first email that has really left. Nothing has
+// if the mail server can't be reached, for example.
+func TestFirstRequest(t *testing.T) {
+	f := open(t)
+	id := f.queued("alice@private.example", false)
+	f.promote(2, 3)
+	for range 2 {
+		q, err := f.Claim(f.ctx, id, wide)
+		f.ok(err)
+		f.ok(f.Settle(f.ctx, id, q.BrokerID, Outcome{State: RequestPlanned, Untouched: true}))
+		if at, err := f.MetaTime(f.ctx, MetaFirstRequest); err != nil || !at.IsZero() {
+			t.Fatalf("an email that never left was the first one: %v, %v", at, err)
+		}
+		f.now = f.now.Add(8 * 24 * time.Hour)
+	}
+	first := f.now
+	for range 2 {
+		_, err := f.send(id, wide)
+		f.ok(err)
+		f.now = f.now.Add(time.Hour)
+	}
+	if at, err := f.MetaTime(f.ctx, MetaFirstRequest); err != nil || !at.Equal(first) {
+		t.Errorf("the first email was at %v, want %v, %v", at, first, err)
 	}
 }
 
@@ -1112,7 +1164,8 @@ func TestReplacedMeanwhile(t *testing.T) {
 	tok, err := f.CreateToken(f.ctx, "Alice")
 	f.ok(err)
 	for range 15 {
-		stop := meanwhile(func() (string, error) { return f.Login(f.ctx, tok.Link) })
+		old := tok.Link
+		stop := meanwhile(func() (string, error) { return f.Login(f.ctx, old) })
 		time.Sleep(3 * time.Millisecond)
 		tok, err = f.ReplaceToken(f.ctx, tok.ID)
 		f.ok(err)

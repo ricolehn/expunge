@@ -121,7 +121,7 @@ Everybody has one link for everything: the form, the status and the results. It 
 - Send it over a private channel. Whoever has it can see that person's status. Once the form is signed, details like the address are partly hidden.
 - If somebody has lost their link, open the person in the dashboard and send it again.
 - If a link gets into the wrong hands, choose **Make a new link** there. The old one stops working, and the run goes on. Expunge's emails don't contain a replaced link, so give the new one to the person yourself.
-- If somebody else has already used the link, or has confirmed a mistyped email address, delete the person in the dashboard and invite them again.
+- If somebody else has already used the link, or has confirmed a mistyped email address, delete the person in the dashboard and invite them again. The new run asks every company again, also those that already have a request.
 
 A personal link is not a Gmail password. Never give that one to anyone.
 
@@ -218,10 +218,11 @@ You can do this at any time. Expunge finishes the email it is working on and goe
 
 - About a third of the 1,642 companies in Delistd's list have no email address and are never contacted.
 - Companies can ignore a request, or list someone again later. "Deleted" is what the company says. Expunge can't check it.
+- Nobody gets two requests in the same run. But a new run for the same person starts from the beginning and asks every company again.
 - Some companies may distrust one address that writes for several people, and ask for proof.
 - There is one Gmail account. If Google blocks it, everything stops.
 - All letters are in English. Switzerland isn't supported yet, because it needs a letter of its own.
-- If the server crashes in the middle of an email, Expunge can't know whether it arrived. It doesn't try again, and counts that company as "Still open or unclear" unless it answers.
+- If the server crashes in the middle of an email, Expunge can't know whether it arrived. It doesn't try again, and counts that company as "Still open or unclear".
 
 ## For developers
 
@@ -245,7 +246,7 @@ Run all tests, with the real Delistd and the fake Gmail account:
 docker build --target test .
 ```
 
-`internal/web/checklist_test.go` proves the rules that matter most: no email without a signature, never more than the daily limits, never the same company twice.
+`internal/web/checklist_test.go` proves the rules that matter most: no email without a signature, never more than the daily limits, never the same company twice in a run.
 
 A release on GitHub builds the image and puts it at `ghcr.io/ricolehn/expunge`:
 

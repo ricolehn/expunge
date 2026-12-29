@@ -66,7 +66,7 @@
 {{if .State.Running}}
 <details>
 <summary>Cancel the run</summary>
-<p>Nothing more is sent, and answers aren't read any more. Emails that are already sent can't be taken back. The run can't be continued later.</p>
+<p>Nothing more is sent, and answers aren't read any more. Emails that are already sent can't be taken back. The run can't be continued later: a new one asks every company again.</p>
 <form method="post" action="/admin/people/{{$.Data.Token.ID}}/cancel"><button class="danger">Cancel the run</button></form>
 </details>
 {{end}}

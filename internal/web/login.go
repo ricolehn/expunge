@@ -48,7 +48,7 @@ func (s *Server) forgotten(w http.ResponseWriter, r *http.Request, run *store.Ru
 	if !run.DeletedAt.IsZero() {
 		when = "was deleted from Expunge on " + mail.Date(run.DeletedAt)
 	}
-	return s.render(w, r, http.StatusOK, "message", "Expunge has forgotten you", run, messageView{Text: []string{"Everything about you " + when + ".", "To do it all again, ask " + s.operator() + " for a new link."}})
+	return s.render(w, r, http.StatusOK, "message", "Expunge has forgotten you", run, messageView{Text: []string{"Everything about you " + when + ".", "To do it all again, ask " + s.operator() + " for a new link. Every company then gets a new request."}})
 }
 
 func (s *Server) start(w http.ResponseWriter, r *http.Request, status int, note, problem string) error {

@@ -1,7 +1,9 @@
 package worker
 
 import (
+	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"maps"
 	"net"
@@ -16,6 +18,7 @@ import (
 	"github.com/emersion/go-imap/client"
 
 	"github.com/ricolehn/expunge/internal/config"
+	"github.com/ricolehn/expunge/internal/results"
 	"github.com/ricolehn/expunge/internal/store"
 	"github.com/ricolehn/expunge/internal/testmail"
 )
@@ -270,6 +273,66 @@ func TestDeletionWaitsForTheMailbox(t *testing.T) {
 	}
 }
 
+// Alice and Bob share an old address. Alice deletes everything while an answer
+// to Bob is still in the inbox, and only Bob's reference says whose it is.
+func TestDeletionKeepsAnswersToOthers(t *testing.T) {
+	f := setup(t, 3, 0, nil)
+	alice, bob := f.form("Alice", false), f.form("Bob", false)
+	for _, id := range []string{alice, bob} {
+		r := f.run(id)
+		r.Details.OtherEmails = []string{"family@private.example"}
+		f.ok(f.w.Store.SaveDetails(t.Context(), r.Token, r.Details, false))
+		_, err := f.w.Store.ConfirmEmail(t.Context(), f.sign(id))
+		f.ok(err)
+	}
+	f.until("both are sent", 2*day, func() bool { return f.state(alice) == store.StateWaiting && f.state(bob) == store.StateWaiting })
+	f.pass(2 * time.Hour)
+	for _, s := range f.sent {
+		f.g.Reply(s.email, testmail.Reply{From: s.email.To, Quote: true, Body: saysDeleted})
+	}
+	f.ok(f.w.Store.Delete(t.Context(), alice))
+	f.step()
+	if f.state(alice) != store.StateDeleted {
+		t.Fatalf("Alice's data is not deleted: %v", f.w.failures)
+	}
+	f.pass(2 * time.Hour)
+	for name, q := range f.requests(bob) {
+		if q.Result != string(results.Deleted) {
+			t.Errorf("the answer of %s to Bob is gone: %s", name, results.Of(q))
+		}
+	}
+	if left := f.traces("alice"); len(left) > 0 {
+		t.Errorf("still there: %v", left)
+	}
+}
+
+// One run can't be prepared. The admin hears about it although the other one
+// goes on, and it stops being a problem when the run is over.
+func TestOneRunIsBroken(t *testing.T) {
+	f := setup(t, 60, 0, func(c *config.Config) { c.DailyTotal, c.DailyPerUser = 50, 20 })
+	alice, bob := f.person("Alice", false), f.person("Bob", false)
+	f.ok(os.MkdirAll(filepath.Dir(f.cfg.RunDir(alice)), 0o700))
+	f.ok(os.WriteFile(f.cfg.RunDir(alice), []byte("in the way"), 0o600))
+	f.pass(3 * time.Hour)
+	if len(f.to(alice)) != 0 || len(f.to(bob)) < 5 {
+		t.Fatalf("%d emails for Alice and %d for Bob", len(f.to(alice)), len(f.to(bob)))
+	}
+	what, err := Trouble(t.Context(), f.w.Store)
+	f.ok(err)
+	if len(what) != 1 || !strings.HasPrefix(what[0], preparing+alice+": ") {
+		t.Errorf("trouble: %q", what)
+	}
+	if m := f.adminMail(); len(m) != 1 || !strings.Contains(m[0].Text, preparing+alice) {
+		t.Errorf("%d emails to the admin", len(m))
+	}
+	f.ok(f.w.pause(t.Context(), day, "a test")) // it has to go away during a break as well
+	f.ok(f.w.Store.Cancel(t.Context(), alice))
+	f.step()
+	if what, _ := Trouble(t.Context(), f.w.Store); len(what) != 0 {
+		t.Errorf("still in trouble: %q", what)
+	}
+}
+
 // Somebody deletes everything at the moment when an email to them goes out.
 // Its copy must not stay behind in the mailbox.
 func TestDeletionDuringAnEmail(t *testing.T) {
@@ -459,6 +522,45 @@ func TestDryRun(t *testing.T) {
 	f.until("deleted", time.Hour, func() bool { return f.state(id) == store.StateDeleted })
 	if left := f.traces("alice", "Test-Surname"); len(left) > 0 {
 		t.Errorf("still there: %v", left)
+	}
+}
+
+// Somebody ends their test run at the moment when Delistd writes its letters.
+// The other test run doesn't have to wait because of that.
+func TestTestRunEndsMeanwhile(t *testing.T) {
+	for what, end := range map[string]func(*store.Store, context.Context, string) error{
+		"deleted": (*store.Store).Delete, "cancelled": (*store.Store).Cancel, "started for real": (*store.Store).StartForReal,
+	} {
+		t.Run(what, func(t *testing.T) {
+			f := setup(t, 5, 0, func(c *config.Config) { c.DryRun = true })
+			alice, bob := f.person("Alice", false), f.person("Bob", false)
+			f.cfg.DryRun = false
+			f.restart()
+			// Delistd waits until Alice's run is over.
+			dir := t.TempDir()
+			slow := filepath.Join(dir, "delistd")
+			f.ok(os.WriteFile(slow, fmt.Appendf(nil, "#!/bin/sh\n: > %[1]s/begun\nuntil [ -e %[1]s/go ]; do sleep 0.02; done\nexec %[2]s \"$@\"\n", dir, f.w.Delistd.Path), 0o700))
+			f.w.Delistd.Path = slow
+			done := make(chan error)
+			go func() {
+				for {
+					if _, err := os.Stat(filepath.Join(dir, "begun")); err == nil {
+						break
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+				err := end(f.w.Store, t.Context(), alice)
+				done <- errors.Join(err, os.WriteFile(filepath.Join(dir, "go"), nil, 0o600))
+			}()
+			finished := make(chan struct{})
+			go func() { defer close(finished); f.step() }()
+			f.ok(<-done)
+			<-finished
+			if len(f.w.failures) > 0 {
+				t.Errorf("that is no failure: %v", slices.Collect(maps.Keys(f.w.failures)))
+			}
+			f.until("Bob's test run is over", time.Minute, func() bool { return f.state(bob) == store.StateComplete })
+		})
 	}
 }
 

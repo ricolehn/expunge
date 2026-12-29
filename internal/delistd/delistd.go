@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -223,9 +224,24 @@ func (r *Run) Preview(ctx context.Context, brokerIDs []string) error {
 	return r.exec(ctx, 2*time.Minute, "send", "--dry-run", "--profile", profileID, "--broker", strings.Join(brokerIDs, ","))
 }
 
-// Monitor reads the replies in the person's folder from the last days.
-func (r *Run) Monitor(ctx context.Context, days int) error {
-	return r.exec(ctx, 10*time.Minute, "monitor", "--days", strconv.Itoa(days))
+// Monitor reads the replies in the person's folder from the last days. The
+// hidden brokers are not in Delistd's list meanwhile, so that it files answers
+// from a domain several brokers share under the one that is left. Answers in
+// the thread of a letter still reach a hidden broker.
+func (r *Run) Monitor(ctx context.Context, days int, hidden map[string]bool) error {
+	list := r.brokers()
+	if len(hidden) > 0 {
+		all, err := brokers.ReadFile(list)
+		if err != nil {
+			return err
+		}
+		list = filepath.Join(r.dir, "reading.yaml")
+		defer func() { _ = os.Remove(list) }()
+		if err := brokers.WriteFile(list, slices.DeleteFunc(all.All(), func(b brokers.Broker) bool { return hidden[b.ID] })); err != nil {
+			return err
+		}
+	}
+	return r.with(ctx, list, 10*time.Minute, "monitor", "--days", strconv.Itoa(days))
 }
 
 // Confirm opens the confirmation link in the broker's newest reply. Delistd
@@ -273,11 +289,16 @@ func (e *Error) Error() string { return "delistd " + e.Command + ": " + e.Err.Er
 func (e *Error) Unwrap() error { return e.Err }
 
 func (r *Run) exec(ctx context.Context, timeout time.Duration, args ...string) error {
+	return r.with(ctx, r.brokers(), timeout, args...)
+}
+
+// with runs a command with a broker list of its own.
+func (r *Run) with(ctx context.Context, list string, timeout time.Duration, args ...string) error {
 	r.prog.mu.Lock()
 	defer r.prog.mu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, r.prog.Path, append(args, "--config", r.config(), "--brokers", r.brokers())...)
+	cmd := exec.CommandContext(ctx, r.prog.Path, append(args, "--config", r.config(), "--brokers", list)...)
 	cmd.Dir = r.dir
 	cmd.Env = r.prog.env()
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }

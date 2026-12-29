@@ -41,7 +41,7 @@ func TestReplyTypes(t *testing.T) {
 				for _, r := range replies {
 					f.mail.Reply(m, testmail.Reply{From: "Acme Privacy <privacy@acme.example>", Subject: "Your message " + r.name, Body: r.body, Quote: quote, Folder: folder})
 				}
-				f.must(f.run.Monitor(t.Context(), 7))
+				f.must(f.run.Monitor(t.Context(), 7, nil))
 				got := map[string]Response{}
 				for _, r := range f.report("acme").Responses {
 					got[r.Subject] = r
@@ -69,7 +69,7 @@ func TestBounce(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	f.mail.Deliver(folder, f.mail.Raw(testmail.Inbox)[0])
-	f.must(f.run.Monitor(t.Context(), 7))
+	f.must(f.run.Monitor(t.Context(), 7, nil))
 	rs := f.report("acme").Responses
 	if len(rs) != 1 || rs[0].Type != TypeBounced {
 		t.Errorf("after a bounce of %s: %+v", m.MessageID, rs)
@@ -82,7 +82,7 @@ func TestForgedAnswerIsMarked(t *testing.T) {
 	f := start(t)
 	m := f.send("acme")
 	f.mail.Reply(m, testmail.Reply{From: "privacy@acme.example", Body: "We have deleted all your personal data.", NoThread: true, Unsigned: true, Folder: folder})
-	f.must(f.run.Monitor(t.Context(), 7))
+	f.must(f.run.Monitor(t.Context(), 7, nil))
 	rs := f.report("acme").Responses
 	if len(rs) != 1 || rs[0].Type != TypeSuccess || !rs[0].NeedsReview {
 		t.Errorf("a forged answer was recorded as %+v", rs)
@@ -94,8 +94,8 @@ func TestMonitorTwice(t *testing.T) {
 	f := start(t)
 	m := f.send("acme")
 	f.mail.Reply(m, testmail.Reply{From: "privacy@acme.example", Body: "We have deleted all your personal data.", Folder: folder})
-	f.must(f.run.Monitor(t.Context(), 7))
-	f.must(f.run.Monitor(t.Context(), 7))
+	f.must(f.run.Monitor(t.Context(), 7, nil))
+	f.must(f.run.Monitor(t.Context(), 7, nil))
 	if rs := f.report("acme").Responses; len(rs) != 1 {
 		t.Errorf("%d replies, want 1: %+v", len(rs), rs)
 	}
@@ -106,7 +106,7 @@ func TestAnswerFromAnotherDomain(t *testing.T) {
 	f := start(t)
 	m := f.send("acme")
 	f.mail.Reply(m, testmail.Reply{From: "support@acme.zendesk.example", Body: "We have deleted all your personal data.", Folder: folder})
-	f.must(f.run.Monitor(t.Context(), 7))
+	f.must(f.run.Monitor(t.Context(), 7, nil))
 	rs := f.report("acme").Responses
 	if len(rs) != 1 || rs[0].Type != TypeSuccess || rs[0].NeedsReview {
 		t.Errorf("recorded as %+v", rs)
@@ -120,7 +120,7 @@ func TestConfirmationLinkThatDoesNotOpen(t *testing.T) {
 	m := f.send("acme")
 	f.mail.Reply(m, testmail.Reply{From: "privacy@acme.example", Folder: folder,
 		Body: "Please confirm your request by clicking this link: https://www.acme.example/confirm?token=abc123"})
-	f.must(f.run.Monitor(t.Context(), 7))
+	f.must(f.run.Monitor(t.Context(), 7, nil))
 	b := f.report("acme")
 	if len(b.Responses) != 1 || b.Responses[0].ConfirmURL != "https://www.acme.example/confirm?token=abc123" {
 		t.Fatalf("recorded as %+v", b)
@@ -157,7 +157,7 @@ func TestQuotedLetterIsNoAnswer(t *testing.T) {
 				// some mail programs quote without marks
 				f.mail.Reply(m, testmail.Reply{From: "privacy@acme.example", Subject: "Unmarked " + name, Body: body + "\n\n" + m.Text, Folder: folder})
 			}
-			f.must(f.run.Monitor(t.Context(), 7))
+			f.must(f.run.Monitor(t.Context(), 7, nil))
 			rs := f.report("acme").Responses
 			if len(rs) != 3*len(bodies) {
 				t.Errorf("%d replies recorded, want %d", len(rs), 3*len(bodies))

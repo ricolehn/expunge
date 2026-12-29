@@ -321,10 +321,10 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	v.NewSecret = secret != ""
+	if v.Trouble, err = worker.Trouble(ctx, s.Store); err != nil {
+		return err
+	}
 	if v.Live {
-		if v.Trouble, err = worker.Trouble(ctx, s.Store); err != nil {
-			return err
-		}
 		if v.Paused, v.Why, err = worker.Paused(ctx, s.Store); err != nil {
 			return err
 		}
@@ -343,8 +343,16 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	for _, g := range v.People {
-		if !v.Live && g.Run != nil && !g.Run.DryRun && g.Run.State.Running() {
+		if g.Run == nil {
+			continue
+		}
+		if !v.Live && !g.Run.DryRun && g.Run.State.Running() {
 			v.Standing++
+		}
+		for i, line := range v.Trouble { // the log only has the number of a run
+			if g.Token.Label != "" {
+				v.Trouble[i] = strings.ReplaceAll(line, "run "+g.Run.ID, "the run of "+g.Token.Label)
+			}
 		}
 	}
 	return s.renderAdmin(w, http.StatusOK, "admin", "Dashboard", true, v)

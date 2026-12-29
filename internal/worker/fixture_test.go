@@ -268,7 +268,7 @@ func (f *fixture) collect() {
 		}
 		run := ""
 		for _, r := range f.runs() {
-			if strings.Contains(e.Subject, "[XP-"+strings.ToUpper(r.Tag)+"]") {
+			if strings.Contains(e.Subject, "[XP-"+strings.ToUpper(r.Tag)) {
 				run = r.ID
 			}
 		}

@@ -130,6 +130,7 @@ type Request struct {
 	Name       string
 	Website    string
 	OptOutURL  string
+	Senders    []string // the address and the domains answers come from
 	US         bool
 	State      RequestState
 	Tries      int
@@ -144,14 +145,15 @@ type Request struct {
 	LinkAt     time.Time
 }
 
-const requestColumns = `run_id, broker_id, name, website, opt_out_url, us, state, tries, records, finished_at, message_id, result, result_url, link_url, link_state, link_tries, link_at`
+const requestColumns = `run_id, broker_id, name, website, opt_out_url, domains, us, state, tries, records, finished_at, message_id, result, result_url, link_url, link_state, link_tries, link_at`
 
 func scanRequest(row scanner) (Request, error) {
 	var q Request
 	var finished, link sql.NullInt64
-	err := row.Scan(&q.RunID, &q.BrokerID, &q.Name, &q.Website, &q.OptOutURL, &q.US, &q.State, &q.Tries, &q.Records, &finished, &q.MessageID,
+	var senders string
+	err := row.Scan(&q.RunID, &q.BrokerID, &q.Name, &q.Website, &q.OptOutURL, &senders, &q.US, &q.State, &q.Tries, &q.Records, &finished, &q.MessageID,
 		&q.Result, &q.ResultURL, &q.LinkURL, &q.LinkState, &q.LinkTries, &link)
-	q.FinishedAt, q.LinkAt = at(finished), at(link)
+	q.FinishedAt, q.LinkAt, q.Senders = at(finished), at(link), strings.Fields(senders)
 	return q, err
 }
 
@@ -247,9 +249,6 @@ func (s *Store) Claim(ctx context.Context, runID string, l Limits) (*Request, er
 		if _, err := tx.Exec(`INSERT INTO contacts (run_id, person, broker_id, started_at) VALUES (?, ?, ?, ?)`, runID, who, q.BrokerID, now); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING`, MetaFirstRequest, strconv.FormatInt(now, 10)); err != nil {
-			return err
-		}
 		q.Tries++
 		claimed = &q
 		return nil
@@ -298,6 +297,9 @@ func (s *Store) Settle(ctx context.Context, runID, brokerID string, o Outcome) e
 			}
 			return oneOf(tx, ErrState, `UPDATE requests SET state = 'planned', tries = tries - 1, records = ?, started_at = NULL, retry_at = ? WHERE run_id = ? AND broker_id = ? AND state = 'sending'`,
 				o.Records, msOrNull(o.RetryAt), runID, brokerID)
+		}
+		if _, err := tx.Exec(`INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING`, MetaFirstRequest, strconv.FormatInt(now, 10)); err != nil {
+			return err
 		}
 		if _, err := tx.Exec(`UPDATE contacts SET finished_at = ?, delivered = ? WHERE run_id = ? AND broker_id = ? AND finished_at IS NULL`,
 			now, o.State == RequestSent || o.State == RequestUnconfirmed, runID, brokerID); err != nil {

@@ -219,7 +219,7 @@ func (s *Store) Sign(ctx context.Context, id, name, text string, us, dryRun bool
 			now, now, name, text, person.NormalEmail(r.Details.Email), dryRun, now, id, us); err != nil {
 			return err
 		}
-		err = s.newConfirmation(tx, id, compose)
+		err = s.newConfirmation(tx, id, confirmationsApart, compose)
 		if errors.Is(err, ErrTooMany) {
 			wait, err = err, nil
 		}
@@ -238,14 +238,26 @@ func (s *Store) ChangeUS(ctx context.Context, id, name, text string, us bool) er
 }
 
 // ChangeEmail replaces a mistyped address and sends the link to the new one.
+//
+// ErrTooMany means that the address is stored but the link has to wait.
 func (s *Store) ChangeEmail(ctx context.Context, id, email string, compose Compose) error {
-	return s.tx(ctx, func(tx *sql.Tx) error {
+	var wait error
+	err := s.tx(ctx, func(tx *sql.Tx) error {
 		r, err := s.runIn(tx, id)
 		if err != nil {
 			return err
 		}
 		if !r.Unconfirmed() {
 			return ErrState
+		}
+		apart := confirmationsApart
+		if person.NormalEmail(email) != person.NormalEmail(r.Details.Email) {
+			// The link that somebody else may have got has to stop at once,
+			// and the right address doesn't have to wait for the wrong one.
+			apart = 0
+			if err := dropConfirmation(tx, id); err != nil {
+				return err
+			}
 		}
 		r.Details.Email = email
 		r.Details.OtherEmails = slices.DeleteFunc(r.Details.OtherEmails, func(o string) bool { return person.NormalEmail(o) == person.NormalEmail(email) })
@@ -257,8 +269,13 @@ func (s *Store) ChangeEmail(ctx context.Context, id, email string, compose Compo
 			string(doc), person.NormalEmail(email), s.nowMS(), id); err != nil {
 			return err
 		}
-		return s.newConfirmation(tx, id, compose)
+		err = s.newConfirmation(tx, id, apart, compose)
+		if errors.Is(err, ErrTooMany) {
+			wait, err = err, nil
+		}
+		return err
 	})
+	return errors.Join(err, wait)
 }
 
 // ResendConfirmation sends a new link; the old one stops working.
@@ -271,11 +288,12 @@ func (s *Store) ResendConfirmation(ctx context.Context, id string, compose Compo
 		if !r.Unconfirmed() || r.Deleting {
 			return ErrState
 		}
-		return s.newConfirmation(tx, id, compose)
+		return s.newConfirmation(tx, id, confirmationsApart, compose)
 	})
 }
 
-func (s *Store) newConfirmation(tx *sql.Tx, id string, compose Compose) error {
+// newConfirmation sends a link if the last one was sent long enough ago.
+func (s *Store) newConfirmation(tx *sql.Tx, id string, apart time.Duration, compose Compose) error {
 	r, err := s.runIn(tx, id)
 	if err != nil {
 		return err
@@ -287,7 +305,7 @@ func (s *Store) newConfirmation(tx *sql.Tx, id string, compose Compose) error {
 		id, KindConfirm, now.Add(-24*time.Hour).UnixMilli()).Scan(&today, &last); err != nil {
 		return err
 	}
-	if today >= confirmationsADay || (last.Valid && now.Sub(at(last)) < confirmationsApart) {
+	if today >= confirmationsADay || (last.Valid && now.Sub(at(last)) < apart) {
 		return ErrTooMany
 	}
 	if err := dropConfirmation(tx, id); err != nil {

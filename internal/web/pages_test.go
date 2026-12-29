@@ -2,6 +2,7 @@ package web
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -407,7 +408,7 @@ func TestEmailAddress(t *testing.T) {
 		t.Errorf("an old link gets %d", b.status)
 	}
 
-	s.clock = s.clock.Add(2 * time.Minute)
+	// A mistake can be corrected at once.
 	b.get("/email").press("Change it and send a link", map[string]string{"email": "zoe.private.example"}).shows("This is not a complete email address.")
 	if !strings.Contains(b.page, `<details class="quiet" open>`) {
 		t.Error("the mistake is hidden in a closed box")
@@ -421,6 +422,17 @@ func TestEmailAddress(t *testing.T) {
 	other := s.browser().get(third).shows("n•••@p•••.example").hides(private...).press("Yes, that was me. Start now", nil).shows("Your email address is confirmed", "open your personal link").hides(private...)
 	other.hides(b.run().Link).get("/status").at("/").get(third).shows("Your email address is confirmed").get("/data").at("/")
 	b.get("/email").at("/status").shows("You are next").get(third).at("/status")
+
+	// After five links, a new address has to wait for its own, but it is kept.
+	d := s.login("Xaver").details("DE").choose(false).sign()
+	for i := range 4 {
+		d.press("Change it and send a link", map[string]string{"email": fmt.Sprintf("wrong%d@typo.example", i)}).shows("The address is changed, and a link is on its way to it.")
+	}
+	d.press("Send a new link", nil).at("/email").shows("one per minute and five per day")
+	d.press("Change it and send a link", map[string]string{"email": "right@other.example"}).at("/email").shows("r•••@o•••.example", "The address is changed. You can only get five links per day")
+	if got := d.run().Details.Email; got != "right@other.example" {
+		t.Errorf("the corrected address is lost: %s", got)
+	}
 
 	// two days later
 	c := s.login("Yan").details("DE").choose(false).sign()
@@ -452,6 +464,8 @@ func TestSameAddressTwice(t *testing.T) {
 	if r := second.run(); second.status != http.StatusConflict || r.State != store.StateDraft || !r.ConfirmedAt.IsZero() {
 		t.Error("it went on anyway")
 	}
+	second.shows("You can use another email address: open your personal link and change it there.")
+	second.again().at("/email").press("Change it and send a link", map[string]string{"email": "second@private.example"}).confirm().shows("You are next")
 }
 
 func TestQueueAndUSChoice(t *testing.T) {

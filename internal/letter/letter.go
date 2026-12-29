@@ -2,6 +2,9 @@
 package letter
 
 import (
+	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"text/template"
 	"time"
@@ -23,6 +26,24 @@ type Letter struct {
 	Country  string // ISO code of the person's country
 	Tag      string
 	SignedAt time.Time
+	// Marks tell companies apart that answer from the same domain. The
+	// reference in the letter to a company with this name ends with the number.
+	Marks map[string]int
+}
+
+// reference is the same in every letter to one company.
+func (l Letter) reference() string {
+	var b strings.Builder
+	b.WriteString(Reference(l.Tag))
+	word := "if"
+	for _, name := range slices.Sorted(maps.Keys(l.Marks)) {
+		fmt.Fprintf(&b, "{{%s eq .BrokerName %q}}-%d", word, name, l.Marks[name])
+		word = "else if"
+	}
+	if len(l.Marks) > 0 {
+		b.WriteString("{{end}}")
+	}
+	return b.String()
 }
 
 // Template returns Delistd's custom template for one person. The fields in
@@ -38,7 +59,7 @@ func (l Letter) Template() string {
 		law = uk
 	}
 	return strings.NewReplacer(
-		"%REF%", Reference(l.Tag),
+		"%REF%", l.reference(),
 		"%SIGNED%", l.SignedAt.Local().Format("2 January 2006"),
 		"%AUTHORIZATION%", Authorization,
 		"%DETAILS%", details,

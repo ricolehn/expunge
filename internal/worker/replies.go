@@ -35,14 +35,7 @@ func (w *Worker) replies(ctx context.Context) (time.Time, error) {
 		return last.Add(readEvery), err
 	}
 	now := w.now()
-	dir, err := w.Store.Directory(ctx, func(id string) []string {
-		b, _ := w.Brokers.Broker(id)
-		return b.Senders()
-	})
-	if err != nil {
-		return time.Time{}, err
-	}
-	if err := w.Mailbox.Sort(ctx, w.Store, dir, func(run string) error { return w.Store.MarkUnread(ctx, run) }); err != nil {
+	if err := w.sort(ctx); err != nil {
 		return time.Time{}, err
 	}
 	runs, err := w.Store.Runs(ctx, store.StateSending, store.StateWaiting)
@@ -62,6 +55,18 @@ func (w *Worker) replies(ctx context.Context) (time.Time, error) {
 		return time.Time{}, err
 	}
 	return now.Add(readEvery), w.Store.SetMetaTime(ctx, metaReadAt, now)
+}
+
+// sort files the new mail by person.
+func (w *Worker) sort(ctx context.Context) error {
+	dir, err := w.Store.Directory(ctx, func(id string) []string {
+		b, _ := w.Brokers.Broker(id)
+		return b.Senders()
+	})
+	if err != nil {
+		return err
+	}
+	return w.Mailbox.Sort(ctx, w.Store, dir, func(run string) error { return w.Store.MarkUnread(ctx, run) })
 }
 
 // read brings the results of one run up to date.
@@ -85,7 +90,7 @@ func (w *Worker) read(ctx context.Context, r *store.Run) error {
 		}
 		// two more days, because mail can arrive with an older date
 		days := int(math.Ceil(began.Sub(since).Hours()/24)) + 2
-		if err := d.Monitor(ctx, days); err != nil {
+		if err := d.Monitor(ctx, days, hidden(requests)); err != nil {
 			return err
 		}
 		if err := w.Store.MarkRead(ctx, r.ID, began); err != nil {
@@ -97,9 +102,10 @@ func (w *Worker) read(ctx context.Context, r *store.Run) error {
 	if err != nil {
 		return err
 	}
+	answer, together := answers(rep, requests, r.Tag)
 	opened := false
 	for _, q := range requests {
-		url := results.Link(rep.Broker(q.BrokerID))
+		url := results.Link(answer[q.BrokerID])
 		if url == "" || q.State == store.RequestPlanned {
 			continue
 		}
@@ -112,9 +118,11 @@ func (w *Worker) read(ctx context.Context, r *store.Run) error {
 		if q.LinkState != store.LinkNew {
 			continue
 		}
-		state, err := w.openLink(ctx, d, q)
-		if err != nil {
-			return err
+		state := store.LinkFailed // Delistd could open somebody else's link, so the person gets this one
+		if !together[q.BrokerID] {
+			if state, err = w.openLink(ctx, d, q); err != nil {
+				return err
+			}
 		}
 		if err := w.Store.LinkTried(ctx, r.ID, q.BrokerID, state); err != nil {
 			return err
@@ -133,7 +141,7 @@ func (w *Worker) read(ctx context.Context, r *store.Run) error {
 		if q.State == store.RequestPlanned || q.State == store.RequestSending {
 			continue
 		}
-		v := results.Judge(*q, rep.Broker(q.BrokerID))
+		v := results.Judge(*q, answer[q.BrokerID])
 		if q.Result != string(v.Group) || q.ResultURL != v.URL {
 			q.Result, q.ResultURL = string(v.Group), v.URL
 			changed = append(changed, store.Reply{BrokerID: q.BrokerID, Result: q.Result, ResultURL: q.ResultURL})

@@ -312,6 +312,13 @@ func TestDashboardNotices(t *testing.T) {
 
 	z := s.signed("Zoe", true)
 	s.begin(8, 2)
+	for _, test := range []bool{true, false} { // also in test mode, where a deletion may still need the mailbox
+		s.cfg.DryRun = test
+		s.ok(s.store.SetMeta(t.Context(), "trouble", "deleting a person's data: the mailbox refused the login\npreparing the requests for run "+z.run().ID+": no space left on device"))
+		b.get("/admin").shows("Deleting a person's data: the mailbox refused the login", "Preparing the requests for the run of Zoe: no space left on device")
+		s.ok(s.store.SetMeta(t.Context(), "trouble", ""))
+		b.get("/admin").hides("refused the login", "no space left")
+	}
 	s.answer(z.run().ID, results.Deleted, results.NoData, results.Rejected, results.Skipped, results.NoResponse, results.NoResponse, results.Open, results.NotDelivered, results.Deleted, results.Deleted)
 	s.complete(z.run().ID)
 	b.get("/admin").shows("Finished on 4 January 2027", "4 of 10 say the data is gone", "Finished runs 1", "Brokers contacted 10", "Deleted 3", "10 of 400", "stays at 400, because EXPUNGE_DAILY_TOTAL is set")

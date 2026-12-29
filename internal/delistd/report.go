@@ -87,6 +87,7 @@ type Response struct {
 	Type        string    `json:"type"`
 	From        string    `json:"from"`
 	Subject     string    `json:"subject"`
+	Body        string    `json:"body"`
 	FormURL     string    `json:"form_url"`
 	ConfirmURL  string    `json:"confirm_url"`
 	NeedsReview bool      `json:"needs_review"`

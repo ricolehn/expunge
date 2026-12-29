@@ -319,6 +319,7 @@ func (w *Worker) open(ctx context.Context, r *store.Run) (*delistd.Run, error) {
 		return nil, err
 	}
 	var list []brokers.Broker
+	var gone []string
 	for _, q := range requests {
 		if b, ok := w.Brokers.Broker(q.BrokerID); ok {
 			list = append(list, b)
@@ -327,8 +328,10 @@ func (w *Worker) open(ctx context.Context, r *store.Run) (*delistd.Run, error) {
 			if err := w.Store.DropPlanned(ctx, r.ID, q.BrokerID); err != nil {
 				return nil, err
 			}
+			gone = append(gone, q.BrokerID)
 		}
 	}
+	requests = slices.DeleteFunc(requests, func(q store.Request) bool { return slices.Contains(gone, q.BrokerID) })
 	p := r.Details
 	err = d.Write(delistd.Setup{
 		Person: delistd.Person{
@@ -341,7 +344,7 @@ func (w *Worker) open(ctx context.Context, r *store.Run) (*delistd.Run, error) {
 			IMAPHost: m.IMAPHost, IMAPPort: m.IMAPPort, AuthServerID: m.AuthServerID,
 		},
 		ReplyTo: m.PlusAddress(r.Tag), Folder: folder, DailyLimit: w.Config.DailyPerUser + limitMargin, Brokers: list,
-		Letter: letter.Letter{Country: p.Country, Tag: r.Tag, SignedAt: r.SignedAt}.Template(),
+		Letter: letter.Letter{Country: p.Country, Tag: r.Tag, SignedAt: r.SignedAt, Marks: marks(requests)}.Template(),
 	})
 	if err != nil {
 		return nil, err
@@ -380,7 +383,11 @@ func (w *Worker) rehearse(ctx context.Context) (time.Time, error) {
 				if err := d.Preview(ctx, ids); err != nil {
 					return again, err
 				}
-				if err := w.Store.SimulateSending(ctx, r.ID, ids); err != nil {
+				err := w.Store.SimulateSending(ctx, r.ID, ids)
+				if errors.Is(err, store.ErrState) {
+					continue // cancelled, deleted or started for real a moment ago
+				}
+				if err != nil {
 					return again, err
 				}
 			}
@@ -456,6 +463,12 @@ func (w *Worker) purge(ctx context.Context, p store.Purge) error {
 		return err
 	}
 	if p.Mailed {
+		// The search also finds mail that only mentions this person. An answer
+		// to somebody else, who may share an address with them, has to be out
+		// of its way.
+		if err := w.sort(ctx); err != nil {
+			return err
+		}
 		requests, err := w.Store.Requests(ctx, p.RunID)
 		if err != nil {
 			return err

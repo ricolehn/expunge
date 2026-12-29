@@ -442,6 +442,7 @@ var emailNotes = map[string]string{
 	"sent":    "A new link is on its way. The old one doesn't work any more.",
 	"changed": "The address is changed, and a link is on its way to it.",
 	"wait":    "Please wait a moment before you ask for a link. You can get one per minute and five per day.",
+	"later":   "The address is changed. You can only get five links per day, so please ask for a new one tomorrow.",
 }
 
 type emailView struct {
@@ -507,7 +508,11 @@ func (s *Server) changeEmail(w http.ResponseWriter, r *http.Request, run *store.
 	if err != nil {
 		return err
 	}
-	return s.sendLink(w, r, s.Store.ChangeEmail(r.Context(), run.ID, email, write.Confirm), "changed")
+	err, note := s.Store.ChangeEmail(r.Context(), run.ID, email, write.Confirm), "changed"
+	if errors.Is(err, store.ErrTooMany) && person.NormalEmail(email) != person.NormalEmail(run.Details.Email) {
+		err, note = nil, "later"
+	}
+	return s.sendLink(w, r, err, note)
 }
 
 type confirmView struct{ Masked, Action string }
@@ -541,7 +546,7 @@ func (s *Server) badLink(w http.ResponseWriter, r *http.Request, err error) erro
 	case errors.Is(err, store.ErrNotFound):
 		return s.message(w, r, http.StatusGone, "This link doesn't work any more", "A link works for 48 hours, and only the newest one works. Open Expunge to go on or to get a new link.")
 	case errors.Is(err, store.ErrEmailBusy):
-		return s.message(w, r, http.StatusConflict, "There is already a run for this email address", "Two runs at the same time would write to every company twice. Please wait until the other one is complete, and open the link again then.")
+		return s.message(w, r, http.StatusConflict, "There is already a run for this email address", "Two runs at the same time would write to every company twice. You can use another email address: open your personal link and change it there. Or wait until the other run is complete, and ask for a new link there then.")
 	}
 	return err
 }

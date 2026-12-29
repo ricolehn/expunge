@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -76,26 +77,46 @@ func (w *Worker) send(ctx context.Context) (time.Time, error) {
 	if w.Config.DryRun {
 		return time.Time{}, nil
 	}
-	until, _, err := Paused(ctx, w.Store)
-	if err != nil || !until.IsZero() {
-		return until, err
-	}
-	all, err := w.Store.Runs(ctx, store.StateSending)
+	runs, err := w.Store.Runs(ctx, store.StateSending)
 	if err != nil {
 		return time.Time{}, err
 	}
-	var runs []*store.Run
-	for _, r := range all {
-		if !r.DryRun {
-			runs = append(runs, r)
+	runs = slices.DeleteFunc(runs, func(r *store.Run) bool { return r.DryRun })
+	maps.DeleteFunc(w.failures, func(job string, _ *failures) bool { // of runs that are over
+		id, ok := strings.CutPrefix(job, preparing)
+		return ok && !slices.ContainsFunc(runs, func(r *store.Run) bool { return r.ID == id })
+	})
+	until, _, err := Paused(ctx, w.Store)
+	if err != nil || !until.IsZero() || len(runs) == 0 {
+		return until, err
+	}
+
+	// First everything that can go wrong without an email being involved. If
+	// one run can't be prepared, the others go on.
+	opened, again := map[string]*delistd.Run{}, w.now().Add(time.Hour)
+	for _, r := range runs {
+		job := preparing + r.ID
+		if f := w.failures[job]; f == nil || !w.now().Before(f.retry) {
+			d, err := w.open(ctx, r)
+			if err == nil {
+				opened[r.ID] = d
+				delete(w.failures, job)
+				continue
+			}
+			if ctx.Err() != nil {
+				return time.Time{}, err
+			}
+			w.failed(ctx, job, err)
 		}
+		again = earlier(again, w.failures[job].retry)
 	}
-	if len(runs) == 0 {
-		return time.Time{}, nil
-	}
+
 	p, err := w.pace(ctx)
-	if err != nil || w.now().Before(p.Next) {
-		return p.Next, err
+	if err != nil {
+		return time.Time{}, err
+	}
+	if w.now().Before(p.Next) {
+		return earlier(again, p.Next), nil
 	}
 
 	first, err := w.Store.MetaTime(ctx, store.MetaFirstRequest)
@@ -111,12 +132,9 @@ func (w *Worker) send(ctx context.Context) (time.Time, error) {
 			break
 		}
 	}
-	var errs []error
 	for _, r := range runs {
-		// First everything that can go wrong without an email being involved.
-		d, err := w.open(ctx, r)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("run %s: %w", r.ID, err)) // the other person goes on
+		d := opened[r.ID]
+		if d == nil {
 			continue
 		}
 		q, err := w.Store.Claim(ctx, r.ID, store.Limits{PerPerson: w.Config.DailyPerUser, Total: total})
@@ -168,10 +186,14 @@ func (w *Worker) send(ctx context.Context) (time.Time, error) {
 			w.Log.Info("all requests of a run are sent", "run", r.ID)
 			return w.now(), err
 		}
-		return p.Next, nil
+		return earlier(again, p.Next), nil
 	}
-	return w.now().Add(time.Minute), errors.Join(errs...) // every person has reached a limit
+	return w.now().Add(time.Minute), nil // nobody's turn: they have reached a limit or can't be prepared
 }
+
+// preparing and the run are a job of their own, so that one run that doesn't
+// work is noticed while the others go on.
+const preparing = "preparing the requests for run "
 
 func later(a, b time.Time) time.Time {
 	if a.After(b) {
