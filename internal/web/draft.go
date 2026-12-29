@@ -522,30 +522,18 @@ func (s *Server) showConfirm(w http.ResponseWriter, r *http.Request) error {
 	if !run.ConfirmedAt.IsZero() {
 		return s.confirmed(w, r, run)
 	}
-	return s.render(w, r, http.StatusOK, "confirm", "Confirm your email address", nil, confirmView{Masked: run.Details.Masked().Email, Action: "/confirm/" + r.PathValue("secret")})
+	return s.render(w, r, http.StatusOK, "confirm", "Was that you?", nil, confirmView{Masked: run.Details.Masked().Email, Action: "/confirm/" + r.PathValue("secret")})
 }
 
-// confirm starts the run. Whoever can read the email is the person, so this
-// device is logged in from now on.
+// confirm starts the run. It doesn't log anybody in: if the address is
+// mistyped, somebody else reads the email.
 func (s *Server) confirm(w http.ResponseWriter, r *http.Request) error {
 	run, err := s.Store.ConfirmEmail(r.Context(), r.PathValue("secret"))
 	if err != nil {
 		return s.badLink(w, r, err)
 	}
 	s.Wake()
-	if mine, err := s.run(r); err == nil && mine.ID == run.ID {
-		return s.confirmed(w, r, run)
-	}
-	session, err := s.Store.LoginRun(r.Context(), run)
-	if errors.Is(err, store.ErrToken) {
-		return s.confirmed(w, r, run)
-	}
-	if err != nil {
-		return err
-	}
-	s.setCookie(w, personCookie, session, store.SessionLife)
-	http.Redirect(w, r, "/status", http.StatusSeeOther)
-	return nil
+	return s.confirmed(w, r, run)
 }
 
 func (s *Server) badLink(w http.ResponseWriter, r *http.Request, err error) error {
@@ -564,5 +552,5 @@ func (s *Server) confirmed(w http.ResponseWriter, r *http.Request, run *store.Ru
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return nil
 	}
-	return s.message(w, r, http.StatusOK, "Your email address is confirmed", "Everything else happens by itself. To see how it goes, open your personal link.")
+	return s.message(w, r, http.StatusOK, "Your email address is confirmed", "Everything else happens by itself, so you can close this page. To see how it goes, open your personal link.")
 }

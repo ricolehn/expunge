@@ -204,7 +204,7 @@ func TestChecklist(t *testing.T) {
 	sign := func(b *browser, us, name string) {
 		b.at("/us").press("Continue", map[string]string{"us": us}).at("/sign").press("Sign", map[string]string{"agree": "yes", "name": name}).at("/email")
 	}
-	const confirm = "Yes, it's mine. Start now"
+	const confirm = "Yes, that was me. Start now"
 	began := time.Now()
 	lap := func(what string) { t.Logf("%5.1f s  %s", time.Since(began).Seconds(), what) }
 	silent := func(when string) {
@@ -225,7 +225,7 @@ func TestChecklist(t *testing.T) {
 	sign(alice.get("/us"), "yes", "Alice Alberta")
 	silent("before the address was confirmed")
 	late := f.link(aliceMail)
-	alice.get(late).shows("Is this your email address?")
+	alice.get(late).shows("Was that you?")
 	silent("after the link was opened, but not confirmed")
 	alice.get(late).shows("This link doesn't work any more") // after two days
 	alice.again().at("/email").press("Send a new link", nil).at("/email")

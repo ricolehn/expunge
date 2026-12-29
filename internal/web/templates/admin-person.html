@@ -52,7 +52,8 @@
 {{if .Link}}
 <details>
 <summary>Make a new link</summary>
-<p>For example if the old one got into the wrong hands. The old link stops working right away. The run goes on as before.</p>
+<p>For example if the old one got into the wrong hands. The old link stops working right away, and the run goes on. Give the new link to {{.Name}} yourself, because Expunge doesn't send it by email.</p>
+<p>If somebody else has already used the old link, delete everything instead and start with a new invitation.</p>
 <form method="post" action="/admin/people/{{.Token.ID}}/link"><button class="second">Make a new link</button></form>
 </details>
 <details>

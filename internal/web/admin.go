@@ -146,25 +146,42 @@ func (s *Server) adminSetup(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	s.Log.Info("the admin password is set")
-	if err := s.notify(r.Context(), "password-set", "the admin password is set", "Somebody has just chosen the admin password on the dashboard. If that was you, everything is fine."); err != nil {
+	if err := s.notify(r.Context(), "the admin password is set", "Somebody has just chosen the admin password on the dashboard. If that was you, everything is fine."); err != nil {
 		return err
 	}
 	s.enterAdmin(w, r, session, "")
 	return nil
 }
 
-func (s *Server) adminLogin(w http.ResponseWriter, r *http.Request) error {
+var errTooMany = errors.New("too many wrong passwords")
+
+// withPassword does something that checks the admin's password, unless there
+// were too many wrong ones.
+func (s *Server) withPassword(r *http.Request, check func(context.Context) error) error {
 	from := client(r)
-	if !s.admins.allowed(from, s.now()) {
-		return s.gate(w, r, http.StatusTooManyRequests, tooMany)
+	if !s.admins.take(from, s.now()) {
+		return errTooMany
 	}
-	session, err := s.Store.LoginAdmin(r.Context(), r.PostFormValue("password"))
-	if errors.Is(err, store.ErrPassword) {
-		s.admins.failed(from, s.now())
+	err := check(r.Context())
+	if !errors.Is(err, store.ErrPassword) {
+		s.admins.giveBack(from)
+	}
+	return err
+}
+
+func (s *Server) adminLogin(w http.ResponseWriter, r *http.Request) error {
+	var session string
+	err := s.withPassword(r, func(ctx context.Context) (err error) {
+		session, err = s.Store.LoginAdmin(ctx, r.PostFormValue("password"))
+		return err
+	})
+	switch {
+	case errors.Is(err, errTooMany):
+		return s.gate(w, r, http.StatusTooManyRequests, tooMany)
+	case errors.Is(err, store.ErrPassword):
 		s.Log.Warn("somebody tried to log in as admin with a wrong password")
 		return s.gate(w, r, http.StatusUnauthorized, "This password is wrong.")
-	}
-	if err != nil {
+	case err != nil:
 		return err
 	}
 	s.enterAdmin(w, r, session, "")
@@ -188,24 +205,25 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) error {
 	refuse := func(status int, text string) error {
 		return s.renderAdmin(w, status, "admin-password", "Change your password", true, adminView{Error: text, Shortest: shortestPassword})
 	}
-	from := client(r)
-	if !s.admins.allowed(from, s.now()) {
-		return refuse(http.StatusTooManyRequests, tooMany)
-	}
 	password := r.PostFormValue("password")
 	if bad := badPassword(password, r.PostFormValue("again")); bad != "" {
 		return refuse(http.StatusUnprocessableEntity, bad)
 	}
-	session, err := s.Store.ChangeAdmin(r.Context(), r.PostFormValue("old"), password)
-	if errors.Is(err, store.ErrPassword) {
-		s.admins.failed(from, s.now())
+	var session string
+	err := s.withPassword(r, func(ctx context.Context) (err error) {
+		session, err = s.Store.ChangeAdmin(ctx, r.PostFormValue("old"), password)
+		return err
+	})
+	switch {
+	case errors.Is(err, errTooMany):
+		return refuse(http.StatusTooManyRequests, tooMany)
+	case errors.Is(err, store.ErrPassword):
 		return refuse(http.StatusUnauthorized, "Your old password is wrong.")
-	}
-	if err != nil {
+	case err != nil:
 		return err
 	}
 	s.Log.Info("the admin password is changed")
-	if err := s.notify(r.Context(), "password-changed", "the admin password is changed", "Somebody has just changed the admin password on the dashboard. If that was you, everything is fine."); err != nil {
+	if err := s.notify(r.Context(), "the admin password is changed", "Somebody has just changed the admin password on the dashboard. If that was you, everything is fine."); err != nil {
 		return err
 	}
 	s.enterAdmin(w, r, session, "changed")
@@ -214,7 +232,7 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) error {
 
 // notify writes to the admin about something somebody else could have done.
 // A test run doesn't send any emails.
-func (s *Server) notify(ctx context.Context, topic, subject, text string) error {
+func (s *Server) notify(ctx context.Context, subject, text string) error {
 	if s.Config.DryRun {
 		return nil
 	}
@@ -222,7 +240,7 @@ func (s *Server) notify(ctx context.Context, topic, subject, text string) error 
 	if err != nil {
 		return err
 	}
-	if err := s.Store.NotifyAdmin(ctx, s.Config.AdminEmail, topic, write.Admin(subject, text, "If it wasn't you, somebody else can use your dashboard. Run “expunge admin reset” on your server and choose a new password right away.")); err != nil {
+	if err := s.Store.NotifyAdmin(ctx, s.Config.AdminEmail, "", write.Admin(subject, text, "If it wasn't you, somebody else can use your dashboard. Run “expunge admin reset” on your server and choose a new password right away.")); err != nil {
 		return err
 	}
 	s.Wake()
@@ -583,20 +601,17 @@ func (s *Server) deletePerson(w http.ResponseWriter, r *http.Request) error {
 }
 
 // exportPerson hands out everything about somebody who asks for a copy. It is
-// the only place where the admin sees what a person entered, so it asks for
-// the password again.
+// the only place where the dashboard shows what a person entered, so it asks
+// for the password again.
 func (s *Server) exportPerson(w http.ResponseWriter, r *http.Request) error {
-	from := client(r)
-	if !s.admins.allowed(from, s.now()) {
+	err := s.withPassword(r, func(ctx context.Context) error { return s.Store.CheckAdmin(ctx, r.PostFormValue("password")) })
+	switch {
+	case errors.Is(err, errTooMany):
 		return s.renderPerson(w, r, http.StatusTooManyRequests, tooMany)
-	}
-	ok, err := s.Store.CheckAdmin(r.Context(), r.PostFormValue("password"))
-	if err != nil {
-		return err
-	}
-	if !ok {
-		s.admins.failed(from, s.now())
+	case errors.Is(err, store.ErrPassword):
 		return s.renderPerson(w, r, http.StatusUnauthorized, "This password is wrong, so nothing was exported.")
+	case err != nil:
+		return err
 	}
 	g, err := s.person(r)
 	if err != nil {

@@ -137,9 +137,26 @@ func (s *Store) RevokeToken(ctx context.Context, id string) error {
 		if err := oneOf(tx, ErrNotFound, `UPDATE tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`, s.nowMS(), id); err != nil {
 			return err
 		}
-		_, err := tx.Exec(`DELETE FROM sessions WHERE token_id = ?`, id)
-		return err
+		return lockOut(tx, id)
 	})
+}
+
+// lockOut closes the ways that whoever had the old link still has: a browser
+// that is logged in, and a confirmation email, which may have gone to an
+// address of their own.
+func lockOut(tx *sql.Tx, id string) error {
+	if _, err := tx.Exec(`DELETE FROM sessions WHERE token_id = ?`, id); err != nil {
+		return err
+	}
+	var run string
+	err := tx.QueryRow(`SELECT r.id FROM tokens t JOIN runs r ON r.id = t.run_id WHERE t.id = ? AND r.state = 'draft'`, id).Scan(&run)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return dropConfirmation(tx, run)
 }
 
 // ReplaceToken gives somebody a new link, because the old one got into the
@@ -158,8 +175,7 @@ func (s *Store) ReplaceToken(ctx context.Context, id string) (Token, error) {
 		if _, err := tx.Exec(`UPDATE tokens SET version = ?, hash = ?, old_hash = NULL, revoked_at = NULL WHERE id = ?`, version, s.hash("token", s.link(id, version)), id); err != nil {
 			return err
 		}
-		_, err = tx.Exec(`DELETE FROM sessions WHERE token_id = ?`, id)
-		return err
+		return lockOut(tx, id)
 	})
 	if err != nil {
 		return Token{}, err
@@ -177,30 +193,15 @@ func (s *Store) RemoveToken(ctx context.Context, id string) error {
 // again, for as long as nobody revokes the link. Nothing else happens, because
 // messengers and virus scanners open links too.
 func (s *Store) Login(ctx context.Context, link string) (session string, err error) {
-	var id string
-	err = s.db.QueryRowContext(ctx, `SELECT id FROM tokens WHERE (hash = ?1 OR old_hash = ?1) AND revoked_at IS NULL`, s.hash("token", normalToken(link))).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", ErrToken
-	}
-	if err != nil {
+	session = rand.Text() + rand.Text()
+	// In a single step, so that nobody gets in with a link that is being
+	// replaced at this moment.
+	res, err := s.db.ExecContext(ctx, `INSERT INTO sessions (hash, token_id, expires_at) SELECT ?1, id, ?2 FROM tokens WHERE (hash = ?3 OR old_hash = ?3) AND revoked_at IS NULL`,
+		s.hash("session", session), s.Now().Add(sessionLife).UnixMilli(), s.hash("token", normalToken(link)))
+	if err := one(res, err, ErrToken); err != nil {
 		return "", err
 	}
-	return s.enter(ctx, id)
-}
-
-// LoginRun starts a session for the person a run belongs to, who has just
-// proved who they are.
-func (s *Store) LoginRun(ctx context.Context, r *Run) (session string, err error) {
-	if r.Token == "" {
-		return "", ErrToken
-	}
-	return s.enter(ctx, r.Token)
-}
-
-func (s *Store) enter(ctx context.Context, token string) (string, error) {
-	session := rand.Text() + rand.Text()
-	_, err := s.db.ExecContext(ctx, `INSERT INTO sessions (hash, token_id, expires_at) VALUES (?, ?, ?)`, s.hash("session", session), token, s.Now().Add(sessionLife).UnixMilli())
-	return session, err
+	return session, nil
 }
 
 // Session returns the run a session belongs to. Before somebody has entered

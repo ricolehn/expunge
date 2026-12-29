@@ -74,6 +74,12 @@ func (s *Store) ResetAdmin(ctx context.Context) error {
 
 // CreateAdmin stores the first password and logs the admin in.
 func (s *Store) CreateAdmin(ctx context.Context, password string) (session string, err error) {
+	// The effort below is only for somebody who may do this at all.
+	if exists, until, err := s.Admin(ctx); err != nil {
+		return "", err
+	} else if exists || until.IsZero() {
+		return "", ErrState
+	}
 	stored := s.lockPassword(password)
 	err = s.tx(ctx, func(tx *sql.Tx) error {
 		until, err := meta(tx, metaSetup)
@@ -97,29 +103,37 @@ func (s *Store) CreateAdmin(ctx context.Context, password string) (session strin
 
 // LoginAdmin checks the password and starts a session.
 func (s *Store) LoginAdmin(ctx context.Context, password string) (session string, err error) {
-	if err := s.checkPassword(ctx, password); err != nil {
+	checked, err := s.checkPassword(ctx, password)
+	if err != nil {
 		return "", err
 	}
-	err = s.tx(ctx, func(tx *sql.Tx) error { session, err = s.enterAdmin(tx); return err })
+	err = s.tx(ctx, func(tx *sql.Tx) error {
+		if err := stillPassword(tx, checked); err != nil {
+			return err
+		}
+		session, err = s.enterAdmin(tx)
+		return err
+	})
 	return session, err
 }
 
-// CheckAdmin reports whether a password is the admin's.
-func (s *Store) CheckAdmin(ctx context.Context, password string) (bool, error) {
-	err := s.checkPassword(ctx, password)
-	if errors.Is(err, ErrPassword) {
-		return false, nil
-	}
-	return err == nil, err
+// CheckAdmin returns ErrPassword if a password isn't the admin's.
+func (s *Store) CheckAdmin(ctx context.Context, password string) error {
+	_, err := s.checkPassword(ctx, password)
+	return err
 }
 
 // ChangeAdmin replaces the password. Every other browser is logged out.
 func (s *Store) ChangeAdmin(ctx context.Context, old, password string) (session string, err error) {
-	if err := s.checkPassword(ctx, old); err != nil {
+	checked, err := s.checkPassword(ctx, old)
+	if err != nil {
 		return "", err
 	}
 	stored := s.lockPassword(password)
 	err = s.tx(ctx, func(tx *sql.Tx) error {
+		if err := stillPassword(tx, checked); err != nil {
+			return err
+		}
 		if err := setMeta(tx, metaPassword, stored); err != nil {
 			return err
 		}
@@ -154,6 +168,8 @@ func (s *Store) LogoutAdmin(ctx context.Context, session string) error {
 // lockPassword returns what is stored instead of a password. EXPUNGE_SECRET
 // goes into it, so that the database alone isn't enough to try passwords.
 func (s *Store) lockPassword(password string) string {
+	s.password.Lock()
+	defer s.password.Unlock()
 	salt := make([]byte, 16)
 	_, _ = rand.Read(salt)
 	return fmt.Sprintf("%d %s %s", passwordRounds, base64.RawStdEncoding.EncodeToString(salt), base64.RawStdEncoding.EncodeToString(s.stretch(password, salt, passwordRounds)))
@@ -168,26 +184,36 @@ func (s *Store) stretch(password string, salt []byte, rounds int) []byte {
 }
 
 // checkPassword takes a moment. One check at a time, so that many guesses
-// can't keep the server busy.
-func (s *Store) checkPassword(ctx context.Context, password string) error {
+// can't keep the server busy. It returns what the password was checked with,
+// for stillPassword.
+func (s *Store) checkPassword(ctx context.Context, password string) (stored string, err error) {
 	s.password.Lock()
 	defer s.password.Unlock()
-	stored, err := s.Meta(ctx, metaPassword)
-	if err != nil {
-		return err
+	if stored, err = s.Meta(ctx, metaPassword); err != nil {
+		return "", err
 	}
 	var rounds int
 	var a, b string
 	if _, err := fmt.Sscan(stored, &rounds, &a, &b); err != nil {
-		return ErrPassword // there is none
+		return "", ErrPassword // there is none
 	}
 	salt, err1 := base64.RawStdEncoding.DecodeString(a)
 	want, err2 := base64.RawStdEncoding.DecodeString(b)
 	if err := errors.Join(err1, err2); err != nil {
-		return err
+		return "", err
 	}
 	if subtle.ConstantTimeCompare(s.stretch(password, salt, rounds), want) != 1 {
-		return ErrPassword
+		return "", ErrPassword
 	}
-	return nil
+	return stored, nil
+}
+
+// stillPassword refuses a password that was changed or reset while it was
+// being checked. Otherwise the old one could undo that.
+func stillPassword(tx *sql.Tx, checked string) error {
+	stored, err := meta(tx, metaPassword)
+	if err == nil && stored != checked {
+		err = ErrPassword
+	}
+	return err
 }

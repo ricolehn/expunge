@@ -34,6 +34,7 @@ type Run struct {
 	ID            string // empty as long as the person hasn't entered anything
 	Token         string // whose personal link leads here, empty if it was revoked
 	Link          string // the secret part of that link
+	Replaced      bool   // the admin has replaced the first link, maybe because somebody else had it
 	Tag           string // the part after the + in the address answers go to
 	State         State
 	DryRun        bool
@@ -94,7 +95,7 @@ func (s *Store) scanRun(row scanner) (*Run, error) {
 	r.CreatedAt, r.SubmittedAt, r.ConfirmedAt, r.USChosenAt, r.SignedAt = at(created), at(submitted), at(confirmed), at(usChosen), at(signed)
 	r.QueuedAt, r.StartedAt, r.SentAt, r.FinishedAt, r.ReadAt, r.DeletedAt = at(queued), at(started), at(sent), at(finished), at(read), at(deleted)
 	if token.Valid {
-		r.Token, r.Link = token.String, s.link(token.String, int(version.Int64))
+		r.Token, r.Link, r.Replaced = token.String, s.link(token.String, int(version.Int64)), version.Int64 > 1
 	}
 	return &r, nil
 }
@@ -289,11 +290,7 @@ func (s *Store) newConfirmation(tx *sql.Tx, id string, compose Compose) error {
 	if today >= confirmationsADay || (last.Valid && now.Sub(at(last)) < confirmationsApart) {
 		return ErrTooMany
 	}
-	if _, err := tx.Exec(`DELETE FROM confirmations WHERE run_id = ?`, id); err != nil {
-		return err
-	}
-	// a link that hasn't gone out yet no longer works, so don't send it
-	if _, err := tx.Exec(`UPDATE outbox SET next_at = NULL, recipient = '', subject = '', text = '', html = '' WHERE run_id = ? AND kind = ? AND sent_at IS NULL`, id, KindConfirm); err != nil {
+	if err := dropConfirmation(tx, id); err != nil {
 		return err
 	}
 	secret := rand.Text() + rand.Text()
@@ -302,6 +299,16 @@ func (s *Store) newConfirmation(tx *sql.Tx, id string, compose Compose) error {
 		return err
 	}
 	return s.enqueue(tx, r, KindConfirm, r.Details.Email, compose(r, secret))
+}
+
+// dropConfirmation makes the link in the confirmation email useless. If the
+// email hasn't gone out yet, it isn't sent any more.
+func dropConfirmation(tx *sql.Tx, id string) error {
+	if _, err := tx.Exec(`DELETE FROM confirmations WHERE run_id = ?`, id); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`UPDATE outbox SET next_at = NULL, recipient = '', subject = '', text = '', html = '' WHERE run_id = ? AND kind = ? AND sent_at IS NULL`, id, KindConfirm)
+	return err
 }
 
 // StartOver empties the form. The details can't be shown again for correcting,

@@ -2,6 +2,7 @@
 package results
 
 import (
+	"net/url"
 	"slices"
 	"time"
 
@@ -116,10 +117,12 @@ func Judge(q store.Request, b delistd.BrokerReport) Verdict {
 		}
 	}
 
-	manual := func(url string) Verdict {
-		for _, u := range []string{url, q.OptOutURL, q.Website} {
-			if u != "" {
-				return Verdict{Group: Skipped, URL: u}
+	// The link may come from an answer, which anybody can write, so it has to be
+	// the address of a website and nothing else.
+	manual := func(link string) Verdict {
+		for _, l := range []string{link, q.OptOutURL, q.Website} {
+			if u, err := url.Parse(l); err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Host != "" {
+				return Verdict{Group: Skipped, URL: l}
 			}
 		}
 		return Verdict{Group: Skipped}

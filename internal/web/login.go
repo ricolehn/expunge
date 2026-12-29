@@ -62,8 +62,12 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, status int, note,
 const tooMany = "Too many attempts. Please wait 15 minutes and try again."
 
 // enter is where a personal link leads. It works again and again, on every
-// device.
+// device, but only as a page: as a picture or a frame in another website, it
+// could use up the attempts of whoever looks at that.
 func (s *Server) enter(w http.ResponseWriter, r *http.Request) error {
+	if use := r.Header.Get("Sec-Fetch-Dest"); use != "" && use != "document" {
+		return s.message(w, r, http.StatusForbidden, "This link opens a page", "It can't be used inside another website. Please open it by itself.")
+	}
 	return s.open(w, r, r.PathValue("link"))
 }
 
@@ -78,14 +82,14 @@ func (s *Server) open(w http.ResponseWriter, r *http.Request, link string) error
 		return nil
 	}
 	from := client(r)
-	if !s.logins.allowed(from, s.now()) {
+	if !s.links.take(from, s.now()) {
 		return s.start(w, r, http.StatusTooManyRequests, "", tooMany)
 	}
 	session, err := s.Store.Login(r.Context(), link)
 	if errors.Is(err, store.ErrToken) {
-		s.logins.failed(from, s.now())
 		return s.start(w, r, http.StatusUnauthorized, "", "This link doesn't work. Maybe a part of it is missing, or you have got a newer one. If not, ask "+s.operator()+" for a new link.")
 	}
+	s.links.giveBack(from)
 	if err != nil {
 		return err
 	}
@@ -104,72 +108,116 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) error {
 }
 
 const (
-	maxLogins   = 10
-	loginWindow = 15 * time.Minute
+	maxPasswords = 10  // wrong ones from one address
+	maxTogether  = 100 // wrong ones from all addresses behind one proxy
+	maxLinks     = 100 // wrong ones from one address, although nobody can guess a link
+	loginWindow  = 15 * time.Minute
 )
 
-// limiter counts failed logins by address, in memory only. Guessing a link is
-// hopeless anyway; this keeps the attempts from costing anything. For the
-// admin's password it matters.
+// limiter counts failed attempts, in memory only.
 type limiter struct {
+	each     int // for one origin
+	together int // for everybody who comes through the same proxy; 0 is no limit
+
 	mu   sync.Mutex
-	seen map[netip.Addr]*failures
+	seen map[origin]*failures
 }
+
+// origin is where an attempt comes from: the address, and the machine that
+// passed it on. Without a proxy, both are the same.
+type origin struct{ via, addr netip.Addr }
 
 type failures struct {
-	count int
-	since time.Time
+	count  int
+	since  time.Time
+	forget *time.Timer
 }
 
-func (l *limiter) allowed(from netip.Addr, now time.Time) bool {
+// take counts an attempt before it is checked, so that many at the same time
+// don't get past the limit. If it was a good one, giveBack undoes that.
+func (l *limiter) take(from origin, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	f := l.seen[from]
-	return f == nil || f.count < maxLogins || now.Sub(f.since) >= loginWindow
-}
-
-func (l *limiter) failed(from netip.Addr, now time.Time) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.seen == nil {
-		l.seen = map[netip.Addr]*failures{}
+	everybody := origin{via: from.via}
+	if l.count(from, now) >= l.each || l.together > 0 && l.count(everybody, now) >= l.together {
+		return false
 	}
-	if len(l.seen) >= 10_000 {
-		for a, f := range l.seen {
-			if now.Sub(f.since) >= loginWindow {
-				delete(l.seen, a)
+	l.add(from, now)
+	l.add(everybody, now)
+	return true
+}
+
+func (l *limiter) giveBack(from origin) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, key := range []origin{from, {via: from.via}} {
+		if f := l.seen[key]; f != nil {
+			if f.count--; f.count <= 0 {
+				f.forget.Stop()
+				delete(l.seen, key)
 			}
 		}
 	}
-	f := l.seen[from]
-	if f == nil || now.Sub(f.since) >= loginWindow {
-		f = &failures{since: now}
-		l.seen[from] = f
+}
+
+func (l *limiter) count(key origin, now time.Time) int {
+	if f := l.seen[key]; f != nil && now.Sub(f.since) < loginWindow {
+		return f.count
 	}
-	f.count++
+	return 0
+}
+
+func (l *limiter) add(key origin, now time.Time) {
+	f := l.seen[key]
+	if f != nil {
+		if now.Sub(f.since) < loginWindow {
+			f.count++
+			return
+		}
+		f.forget.Stop()
+	}
+	if l.seen == nil {
+		l.seen = map[origin]*failures{}
+	}
+	f = &failures{count: 1, since: now}
+	l.seen[key] = f
+	f.forget = time.AfterFunc(loginWindow, func() { // the privacy notice promises to forget the address
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if l.seen[key] == f {
+			delete(l.seen, key)
+		}
+	})
 }
 
 // client is where a request comes from. The header is only believed if the
 // connection comes from this machine or its network, which is where the
 // reverse proxy is, and only its last entry, which the proxy added itself.
-// One IPv6 customer has a whole /64 network and counts as one address.
-func client(r *http.Request) netip.Addr {
+func client(r *http.Request) origin {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		host = r.RemoteAddr
 	}
-	addr, _ := netip.ParseAddr(host)
-	addr = addr.Unmap()
-	if addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() {
-		all := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
-		if last, err := netip.ParseAddr(strings.TrimSpace(all[len(all)-1])); err == nil {
-			addr = last.Unmap()
-		}
+	via, _ := netip.ParseAddr(host)
+	via = via.Unmap().WithZone("")
+	if !via.IsLoopback() && !via.IsPrivate() && !via.IsLinkLocalUnicast() {
+		return origin{customer(via), customer(via)}
 	}
-	if addr.Is6() {
-		if p, err := addr.WithZone("").Prefix(64); err == nil {
+	all := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
+	if last, err := netip.ParseAddr(strings.TrimSpace(all[len(all)-1])); err == nil {
+		return origin{via, customer(last)}
+	}
+	return origin{via, via}
+}
+
+// customer makes one address of all that belong to one customer. With IPv6,
+// that can be a whole /48 network.
+func customer(a netip.Addr) netip.Addr {
+	a = a.Unmap().WithZone("")
+	if a.Is6() {
+		if p, err := a.Prefix(48); err == nil {
 			return p.Addr()
 		}
 	}
-	return addr
+	return a
 }

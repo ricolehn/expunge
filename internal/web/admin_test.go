@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -68,7 +70,7 @@ func TestAdminLogin(t *testing.T) {
 	// Guessing is stopped, but not for others.
 	guess := s.browser().get("/admin")
 	guess.head.Set("X-Forwarded-For", "203.0.113.5")
-	for range maxLogins {
+	for range maxPasswords {
 		guess.press("Log in", map[string]string{"password": "a wrong guess"}).shows("This password is wrong.")
 	}
 	if guess.press("Log in", map[string]string{"password": password}).shows("Too many attempts"); guess.status != http.StatusTooManyRequests {
@@ -77,6 +79,25 @@ func TestAdminLogin(t *testing.T) {
 	s.browser().get("/admin").press("Log in", map[string]string{"password": password}).shows("Dashboard")
 	s.browser().get(s.invite("Zoë")).at("/details") // people aren't affected
 	s.clock = s.clock.Add(loginWindow)
+
+	// Many guesses at the same moment don't get past the limit.
+	var wg sync.WaitGroup
+	var checked, refused atomic.Int32
+	for range 4 * maxPasswords {
+		many := s.browser()
+		many.head.Set("X-Forwarded-For", "203.0.113.6")
+		wg.Go(func() {
+			switch many.do(http.MethodPost, "/admin/login", url.Values{"password": {"a wrong guess"}}).status {
+			case http.StatusUnauthorized:
+				checked.Add(1)
+			case http.StatusTooManyRequests:
+				refused.Add(1)
+			}
+		})
+	}
+	if wg.Wait(); checked.Load() != maxPasswords || refused.Load() != 3*maxPasswords {
+		t.Errorf("%d guesses at once are checked and %d refused", checked.Load(), refused.Load())
+	}
 	guess.press("Log in", map[string]string{"password": password}).shows("Dashboard")
 
 	// A new password logs everybody else out.
@@ -85,6 +106,21 @@ func TestAdminLogin(t *testing.T) {
 	guess.get("/admin").shows("Dashboard")
 	b.press("Change the password", map[string]string{"old": password, "password": "a new password", "again": "a new password"}).at("/admin").shows("Dashboard", "Your password is changed. You are logged out everywhere else.")
 	guess.get("/admin").shows("Log in as admin").press("Log in", map[string]string{"password": password}).shows("This password is wrong.").press("Log in", map[string]string{"password": "a new password"}).shows("Dashboard")
+
+	// The admin gets an email every time, also twice a day.
+	b.get("/admin/password").press("Change the password", map[string]string{"old": "a new password", "password": "a third password", "again": "a third password"}).at("/admin")
+	var subjects []string
+	for {
+		m, err := s.store.DueMail(t.Context())
+		if err != nil {
+			break
+		}
+		subjects = append(subjects, m.Subject)
+		s.ok(s.store.MailSent(t.Context(), m.ID))
+	}
+	if got, want := strings.Join(subjects, ", "), "Expunge: the admin password is set, Expunge: the admin password is changed, Expunge: the admin password is changed"; got != want {
+		t.Errorf("the admin gets %s", got)
+	}
 }
 
 // Nothing of the dashboard is open to anybody else, also not to people with a
@@ -215,7 +251,7 @@ func TestGuessingAtTheExport(t *testing.T) {
 	tokens, err := s.store.Tokens(t.Context())
 	s.ok(err)
 	page := "/admin/people/" + tokens[0].ID
-	for range maxLogins {
+	for range maxPasswords {
 		b.get(page).press("Download the file", map[string]string{"password": "a wrong one"}).shows("This password is wrong")
 	}
 	if b.get(page).press("Download the file", map[string]string{"password": password}).shows("Too many attempts").hides("Secret Street"); b.status != http.StatusTooManyRequests {

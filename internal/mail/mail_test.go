@@ -120,6 +120,23 @@ func TestSendErrors(t *testing.T) {
 	}
 }
 
+// If somebody else had the old link, the address may be theirs. So the emails
+// don't give away the new one.
+func TestReplacedLinkIsNotSent(t *testing.T) {
+	w, _, _ := setup(t)
+	for _, replaced := range []bool{false, true} {
+		r := run()
+		r.Replaced = replaced
+		for _, m := range []store.Message{w.Queued(r, 2), w.Started(r, 231, 0), w.Summary(r, exampleResults("https://acme.example/form"))} {
+			for _, content := range []string{m.Text, m.HTML} {
+				if strings.Contains(content, "PERSONAL") == replaced || strings.Contains(content, "your personal link") == replaced || !strings.Contains(content, "https://expunge.example.com/") {
+					t.Errorf("%s, replaced: %v\n%s", m.Subject, replaced, content)
+				}
+			}
+		}
+	}
+}
+
 // The address may be mistyped, so a stranger may read this.
 func TestConfirmSaysNothingAboutThePerson(t *testing.T) {
 	w, _, _ := setup(t)
@@ -278,7 +295,7 @@ func TestExamples(t *testing.T) {
 	if len(got) != 6 || len(ids) != 6 {
 		t.Errorf("%d emails with %d different Message-IDs", len(got), len(ids))
 	}
-	for i, want := range []string{"Is this your email address?", "You are number 2 in the queue", "Expunge is now asking 231 companies", "74 of 231", "This is what a notice looks like", "Dear Example Company privacy team"} {
+	for i, want := range []string{"Was that you?", "You are number 2 in the queue", "Expunge is now asking 231 companies", "74 of 231", "This is what a notice looks like", "Dear Example Company privacy team"} {
 		if !strings.Contains(all[i].Message.Text, want) {
 			t.Errorf("%s: %q is missing in\n%s", all[i].Name, want, all[i].Message.Text)
 		}

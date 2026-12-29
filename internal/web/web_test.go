@@ -312,7 +312,7 @@ func (b *browser) sign() *browser {
 // confirm opens the link in the newest email.
 func (b *browser) confirm() *browser {
 	b.Helper()
-	return b.get(b.link(b.run().ID)).press("Yes, it's mine. Start now", nil).at("/status")
+	return b.get(b.link(b.run().ID)).press("Yes, that was me. Start now", nil).at("/status")
 }
 
 // link returns the newest confirmation link that would be sent.

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ricolehn/expunge/internal/config"
@@ -68,11 +69,11 @@ func TestFromLinkToStart(t *testing.T) {
 	}
 
 	confirm := s.link(b.run().ID)
-	b.get(confirm).shows("Is this your email address?", "z•••@p•••.example", "Nothing will happen")
+	b.get(confirm).shows("Was that you?", "z•••@p•••.example", "Nothing will happen")
 	if !b.run().ConfirmedAt.IsZero() {
 		t.Fatal("opening the link is enough, so a mail scanner confirms addresses")
 	}
-	b.press("Yes, it's mine. Start now", nil).at("/status").shows("You are next", planWhy, "Around 20 February 2027, by email and here", "not included", "Your personal link", "You signed (done) 4 January 2027")
+	b.press("Yes, that was me. Start now", nil).at("/status").shows("You are next", planWhy, "Around 20 February 2027, by email and here", "not included", "Your personal link", "You signed (done) 4 January 2027")
 	if !strings.Contains(b.page, `value="`+link+`"`) {
 		t.Error("the page doesn't show the personal link")
 	}
@@ -206,7 +207,7 @@ func TestDetailsAreHidden(t *testing.T) {
 	b.get("/sign").sign().hides(private...)
 	b.get("/data").shows("Z••• S•••", "L•••", "••• 67", "Germany", "admin@operator.example", "signed on 4 January 2027").hides(private...)
 	link := s.link(b.run().ID)
-	b.get(link).hides(private...).press("Yes, it's mine. Start now", nil).at("/status").hides(private...)
+	b.get(link).hides(private...).press("Yes, that was me. Start now", nil).at("/status").hides(private...)
 	b.get("/us").hides(private...).press("Continue", map[string]string{"us": "yes"}).at("/sign").hides(private...)
 	s.begin(2, 0)
 	b.get("/status").hides(private...)
@@ -261,7 +262,15 @@ func TestPersonalLink(t *testing.T) {
 	// Guessing is stopped, but not for others.
 	guess := s.browser().get("/")
 	guess.head.Set("X-Forwarded-For", "192.0.2.9, 203.0.113.5")
-	for range maxLogins / 2 {
+	guess.head.Set("Sec-Fetch-Dest", "image") // another website can't use up somebody's attempts
+	for range maxLinks {
+		if guess.get("/t/WRONG"); guess.status != http.StatusForbidden {
+			t.Fatalf("a link as a picture gets %d", guess.status)
+		}
+	}
+	guess.head.Set("Sec-Fetch-Dest", "document")
+	guess.get("/")
+	for range maxLinks / 2 {
 		guess.press("Open", map[string]string{"link": "WRONG"}).shows("This link doesn't work").get("/t/WRONG").shows("This link doesn't work").get("/")
 	}
 	if guess.press("Open", map[string]string{"link": other}).shows("Too many attempts"); guess.status != http.StatusTooManyRequests {
@@ -275,26 +284,76 @@ func TestPersonalLink(t *testing.T) {
 }
 
 func TestClient(t *testing.T) {
-	for _, c := range []struct{ remote, header, want string }{
-		{"203.0.113.5:4711", "", "203.0.113.5"},
-		{"203.0.113.5:4711", "198.51.100.7", "203.0.113.5"}, // not from a proxy
-		{"172.18.0.1:4711", "198.51.100.7", "198.51.100.7"},
-		{"172.18.0.1:4711", "1.1.1.1, 198.51.100.7", "198.51.100.7"},
-		{"172.18.0.1:4711", "", "172.18.0.1"},
-		{"172.18.0.1:4711", "nonsense", "172.18.0.1"},
-		{"127.0.0.1:4711", "2001:db8:1:2:3:4:5:6", "2001:db8:1:2::"},
-		{"[::1]:4711", "::ffff:198.51.100.7", "198.51.100.7"},
-		{"[2001:db8:1:2:ffff::1]:4711", "", "2001:db8:1:2::"},
-		{"[fe80::1%eth0]:4711", "198.51.100.7", "198.51.100.7"},
+	for _, c := range []struct{ remote, header, via, addr string }{
+		{"203.0.113.5:4711", "", "203.0.113.5", "203.0.113.5"},
+		{"203.0.113.5:4711", "198.51.100.7", "203.0.113.5", "203.0.113.5"}, // not from a proxy
+		{"172.18.0.1:4711", "198.51.100.7", "172.18.0.1", "198.51.100.7"},
+		{"172.18.0.1:4711", "1.1.1.1, 198.51.100.7", "172.18.0.1", "198.51.100.7"},
+		{"172.18.0.1:4711", "", "172.18.0.1", "172.18.0.1"},
+		{"172.18.0.1:4711", "nonsense", "172.18.0.1", "172.18.0.1"},
+		{"127.0.0.1:4711", "2001:db8:1:2:3:4:5:6", "127.0.0.1", "2001:db8:1::"},
+		{"[::1]:4711", "::ffff:198.51.100.7", "::1", "198.51.100.7"},
+		{"[2001:db8:1:2:ffff::1]:4711", "", "2001:db8:1::", "2001:db8:1::"},
+		{"[fe80::1%eth0]:4711", "198.51.100.7", "fe80::1", "198.51.100.7"},
 	} {
 		r := httptest.NewRequest(http.MethodPost, "/login", nil)
 		if r.RemoteAddr = c.remote; c.header != "" {
 			r.Header.Set("X-Forwarded-For", c.header)
 		}
-		if got := client(r); got != netip.MustParseAddr(c.want) {
-			t.Errorf("%s with %q is %s, want %s", c.remote, c.header, got, c.want)
+		if got := client(r); got != (origin{netip.MustParseAddr(c.via), netip.MustParseAddr(c.addr)}) {
+			t.Errorf("%s with %q is %v, want %s through %s", c.remote, c.header, got, c.addr, c.via)
 		}
 	}
+}
+
+func TestLimiter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := limiter{each: 3, together: 5}
+		from := func(via, addr string) origin { return origin{netip.MustParseAddr(via), netip.MustParseAddr(addr)} }
+		tries := func(o origin, n int) (ok int) {
+			for range n {
+				if l.take(o, time.Now()) {
+					ok++
+				}
+			}
+			return ok
+		}
+		boss, stranger := from("172.18.0.1", "198.51.100.7"), from("172.18.0.1", "203.0.113.5")
+		if n := tries(stranger, 9); n != 3 {
+			t.Errorf("%d attempts from one address", n)
+		}
+		// Somebody at home who claims to be the admin doesn't lock the admin out.
+		if n := tries(from("192.168.1.66", "198.51.100.7"), 9); n != 3 {
+			t.Errorf("%d attempts with a made up address", n)
+		}
+		for range 9 { // good ones don't count
+			if tries(boss, 1) != 1 {
+				t.Fatal("the admin is locked out")
+			}
+			l.giveBack(boss)
+		}
+		// Many addresses together have a limit too, also made up ones.
+		if n := tries(from("172.18.0.1", "203.0.113.6"), 1) + tries(from("172.18.0.1", "203.0.113.7"), 1) + tries(from("172.18.0.1", "203.0.113.8"), 1); n != 2 {
+			t.Errorf("%d more attempts from everybody together", n)
+		}
+		// Neither good attempts nor refused ones leave an address behind.
+		for _, o := range []origin{boss, from("172.18.0.1", "203.0.113.8")} {
+			if l.seen[o] != nil {
+				t.Errorf("%s is in memory without a reason", o.addr)
+			}
+		}
+		time.Sleep(loginWindow - time.Second)
+		if n := tries(stranger, 1); n != 0 {
+			t.Error("the time is over too early")
+		}
+		time.Sleep(2 * time.Second)
+		if synctest.Wait(); len(l.seen) != 0 {
+			t.Errorf("addresses are still in memory: %v", l.seen)
+		}
+		if n := tries(stranger, 9); n != 3 {
+			t.Errorf("%d attempts after a while", n)
+		}
+	})
 }
 
 // Wrong and hostile entries come back marked, unharmed and unexecuted.
@@ -357,12 +416,11 @@ func TestEmailAddress(t *testing.T) {
 	b.get(second).shows("This link doesn't work any more")
 	third := s.link(b.run().ID)
 
-	// On a phone that isn't logged in, the link in the email is enough.
-	phone := s.browser().get(third).press("Yes, it's mine. Start now", nil).at("/status").shows("You are next").hides(private...)
-	phone.get(third).at("/status")
-	b.get("/email").at("/status").get(third).at("/status")
-	// Opened again somewhere else, it doesn't let anybody in.
-	s.browser().get(third).shows("Your email address is confirmed", "open your personal link").hides(private...).get("/status").at("/")
+	// The email may be opened on another device. It says that all is done, but
+	// doesn't log anybody in: with a mistyped address, that is a stranger.
+	other := s.browser().get(third).shows("n•••@p•••.example").hides(private...).press("Yes, that was me. Start now", nil).shows("Your email address is confirmed", "open your personal link").hides(private...)
+	other.hides(b.run().Link).get("/status").at("/").get(third).shows("Your email address is confirmed").get("/data").at("/")
+	b.get("/email").at("/status").shows("You are next").get(third).at("/status")
 
 	// two days later
 	c := s.login("Yan").details("DE").choose(false).sign()
@@ -390,7 +448,7 @@ func TestSameAddressTwice(t *testing.T) {
 	link := s.link(second.run().ID)
 	s.login("First").details("DE").choose(false).sign().confirm()
 
-	second.get(link).press("Yes, it's mine. Start now", nil).shows("There is already a run for this email address")
+	second.get(link).press("Yes, that was me. Start now", nil).shows("There is already a run for this email address")
 	if r := second.run(); second.status != http.StatusConflict || r.State != store.StateDraft || !r.ConfirmedAt.IsZero() {
 		t.Error("it went on anyway")
 	}
@@ -440,7 +498,7 @@ func TestUSChoiceBeforeConfirming(t *testing.T) {
 	b := s.login("Zoë").details("DE").choose(false).sign()
 	link := s.link(b.run().ID)
 	b.get("/us").press("Continue", map[string]string{"us": "yes"}).at("/sign").press("Sign and save", map[string]string{"agree": "yes", "name": "Zoë Sørensen-Müller"}).at("/email")
-	b.get(link).press("Yes, it's mine. Start now", nil).at("/status").shows("US companies are included")
+	b.get(link).press("Yes, that was me. Start now", nil).at("/status").shows("US companies are included")
 	if r := b.run(); !r.US || !strings.Contains(r.Authorization, "US companies: yes") {
 		t.Errorf("stored: %+v", r)
 	}
@@ -568,13 +626,13 @@ func TestDryRun(t *testing.T) {
 	if mail == nil {
 		t.Fatalf("the email can't be opened:\n%s", b.page)
 	}
-	b.get(mail[1]).shows("Is this your email address?", "Confirm and start")
+	b.get(mail[1]).shows("Was that you?", "Confirm and start")
 	link := regexp.MustCompile(`href="(http://127[^"]*/confirm/[A-Z2-7]+)"`).FindStringSubmatch(b.page)
 	if link == nil {
 		t.Fatalf("the link in the shown email doesn't work:\n%s", b.page)
 	}
 	s.browser().get(mail[1]).at("/") // only for the person
-	b.get(link[1]).press("Yes, it's mine. Start now", nil).at("/status").shows("You are next", never)
+	b.get(link[1]).press("Yes, that was me. Start now", nil).at("/status").shows("You are next", never)
 
 	s.begin(231, 0)
 	id := b.run().ID

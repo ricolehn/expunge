@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 )
 
@@ -56,23 +57,25 @@ func (s *Store) enqueue(tx *sql.Tx, r *Run, kind, to string, m Message) error {
 	return err
 }
 
-// NotifyAdmin writes to the admin, at most once a day for each topic.
+// NotifyAdmin writes to the admin, at most once a day for each topic, or every
+// time without a topic.
 func (s *Store) NotifyAdmin(ctx context.Context, to, topic string, m Message) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
-		key := "admin-notice-" + topic
-		var last sql.NullString
-		err := tx.QueryRow(`SELECT value FROM meta WHERE key = ? AND CAST(value AS INTEGER) > ?`, key, s.Now().Add(-24*time.Hour).UnixMilli()).Scan(&last)
-		if err == nil {
-			return nil
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
 		now := s.nowMS()
-		if _, err := tx.Exec(`INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, key, fmt.Sprint(now)); err != nil {
-			return err
+		if topic != "" {
+			key := "admin-notice-" + topic
+			last, err := meta(tx, key)
+			if err != nil {
+				return err
+			}
+			if ms, _ := strconv.ParseInt(last, 10, 64); now-ms < (24 * time.Hour).Milliseconds() {
+				return nil
+			}
+			if err := setMeta(tx, key, strconv.FormatInt(now, 10)); err != nil {
+				return err
+			}
 		}
-		_, err = tx.Exec(`INSERT INTO outbox (kind, recipient, subject, text, html, simulated, created_at, next_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?)`,
+		_, err := tx.Exec(`INSERT INTO outbox (kind, recipient, subject, text, html, simulated, created_at, next_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?)`,
 			KindAdmin, to, m.Subject, m.Text, m.HTML, now, now)
 		return err
 	})

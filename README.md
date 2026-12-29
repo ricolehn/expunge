@@ -118,9 +118,10 @@ Two people are sent for at the same time, and everyone else waits in the queue. 
 
 Everybody has one link for everything: the form, the status and the results. It always works, on every device.
 
-- Send it over a private channel. Whoever has it can see that person's status, but details like the address are partly hidden.
+- Send it over a private channel. Whoever has it can see that person's status. Once the form is signed, details like the address are partly hidden.
 - If somebody has lost their link, open the person in the dashboard and send it again.
-- If a link gets into the wrong hands, choose **Make a new link** there. The old one stops working, and nothing else changes.
+- If a link gets into the wrong hands, choose **Make a new link** there. The old one stops working, and the run goes on. Expunge's emails don't contain a replaced link, so give the new one to the person yourself.
+- If somebody else has already used the link, or has confirmed a mistyped email address, delete the person in the dashboard and invite them again.
 
 A personal link is not a Gmail password. Never give that one to anyone.
 

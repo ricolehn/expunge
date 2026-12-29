@@ -41,7 +41,7 @@ type Server struct {
 	pages  map[string]*template.Template
 	assets map[string]asset
 	counts map[string]count // companies by country; they don't change while it runs
-	logins limiter
+	links  limiter
 	admins limiter
 }
 
@@ -59,6 +59,7 @@ func (s *Server) Handler() (http.Handler, error) {
 	if err := s.load(); err != nil {
 		return nil, err
 	}
+	s.links.each, s.admins.each, s.admins.together = maxLinks, maxPasswords, maxTogether
 	mux := http.NewServeMux()
 	open := func(pattern string, h handler) { mux.HandleFunc(pattern, s.serve(h)) }
 	person := func(pattern string, h personHandler) { mux.HandleFunc(pattern, s.serve(s.withRun(h))) }

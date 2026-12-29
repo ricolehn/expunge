@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -236,6 +237,54 @@ func TestLink(t *testing.T) {
 	f.is(f.SaveDetails(f.ctx, other.ID, details("bob@private.example"), false), ErrState)
 	if all, err := f.Tokens(f.ctx); err != nil || len(all) != 1 || all[0].ID != tok.ID {
 		t.Errorf("links: %+v, %v", all, err)
+	}
+}
+
+// Whoever had the old link may have sent the confirmation email to an address
+// of their own. A new link has to end that too.
+func TestNewLinkEndsTheConfirmation(t *testing.T) {
+	for name, end := range map[string]func(*fixture, string) error{
+		"replaced": func(f *fixture, id string) error { _, err := f.ReplaceToken(f.ctx, id); return err },
+		"stopped":  func(f *fixture, id string) error { return f.RevokeToken(f.ctx, id) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := open(t)
+			id, secret := f.draft("stranger@private.example", false)
+			r, err := f.Run(f.ctx, id)
+			f.ok(err)
+			f.ok(end(f, r.Token))
+			_, err = f.Confirmation(f.ctx, secret)
+			f.is(err, ErrNotFound)
+			_, err = f.ConfirmEmail(f.ctx, secret)
+			f.is(err, ErrNotFound)
+			if _, err := f.DueMail(f.ctx); !errors.Is(err, ErrNotFound) {
+				t.Errorf("an email with a dead link would go out: %v", err)
+			}
+			if f.state(id) != StateDraft {
+				t.Errorf("the run is %s", f.state(id))
+			}
+
+			// The right person goes on with the new link.
+			_, err = f.ReplaceToken(f.ctx, r.Token)
+			f.ok(err)
+			f.now = f.now.Add(2 * time.Minute)
+			f.ok(f.ChangeEmail(f.ctx, id, "alice@private.example", link(&secret)))
+			r, err = f.ConfirmEmail(f.ctx, secret)
+			f.ok(err)
+			if r.State != StateQueued || !r.Replaced {
+				t.Errorf("after confirming: %+v", r)
+			}
+
+			// A run that has begun goes on, with its emails.
+			_, err = f.ReplaceToken(f.ctx, r.Token)
+			f.ok(err)
+			if got := f.promote(2, 3); got == nil || got.ID != id {
+				t.Errorf("a new link stops the run: %+v", got)
+			}
+			if m, err := f.DueMail(f.ctx); err != nil || m.RunID != id {
+				t.Errorf("the next email is %+v, %v", m, err)
+			}
+		})
 	}
 }
 
@@ -831,6 +880,12 @@ func TestAdminNoticeOnceADay(t *testing.T) {
 	if n := count(); n != 3 {
 		t.Errorf("%d notices on the next day, want 3", n)
 	}
+	for range 2 { // some are important every time
+		f.ok(f.NotifyAdmin(f.ctx, "you@example.com", "", Message{Subject: "New password", Text: "x"}))
+	}
+	if n := count(); n != 5 {
+		t.Errorf("%d notices, want 5", n)
+	}
 }
 
 // A form that nobody finished is deleted after a while, but the person is
@@ -939,9 +994,9 @@ func TestAdmin(t *testing.T) {
 
 	_, err = f.LoginAdmin(f.ctx, "Correct horse")
 	f.is(err, ErrPassword)
-	for password, want := range map[string]bool{"correct horse": true, "Correct horse": false, "": false} {
-		if ok, err := f.CheckAdmin(f.ctx, password); err != nil || ok != want {
-			t.Errorf("%q: %v, %v", password, ok, err)
+	for password, want := range map[string]error{"correct horse": nil, "Correct horse": ErrPassword, "": ErrPassword} {
+		if err := f.CheckAdmin(f.ctx, password); !errors.Is(err, want) {
+			t.Errorf("%q: %v", password, err)
 		}
 	}
 	second, err := f.LoginAdmin(f.ctx, "correct horse")
@@ -977,6 +1032,101 @@ func TestAdmin(t *testing.T) {
 	f.ok(err)
 	_, err = f.LoginAdmin(f.ctx, "battery staple")
 	f.is(err, ErrPassword)
+
+	// Whoever may not choose a password doesn't keep the server busy either.
+	defer func(n int) { passwordRounds = n }(passwordRounds)
+	passwordRounds = 1 << 40
+	refused := make(chan error, 1)
+	go func() { _, err := f.CreateAdmin(f.ctx, "somebody else"); refused <- err }()
+	select {
+	case err := <-refused:
+		f.is(err, ErrState)
+	case <-time.After(20 * time.Second):
+		t.Fatal("the password is hashed although it can't be used")
+	}
+}
+
+// meanwhile calls f again and again, from several places at once, until the
+// returned function is called. That one returns what f has returned.
+func meanwhile(f func() (string, error)) (stop func() []string) {
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	var out []string
+	done := make(chan struct{})
+	for range 4 {
+		wg.Go(func() {
+			for {
+				select {
+				case <-done:
+					return
+				default:
+				}
+				if s, err := f(); err == nil {
+					mu.Lock()
+					out = append(out, s)
+					mu.Unlock()
+				}
+			}
+		})
+	}
+	return func() []string { close(done); wg.Wait(); return out }
+}
+
+// Checking a password or a link takes a moment. If it is replaced in that
+// moment, the old one must not get anybody in.
+func TestReplacedMeanwhile(t *testing.T) {
+	f := open(t)
+	defer func(n int) { passwordRounds = n }(passwordRounds)
+	passwordRounds = 10_000 // a few milliseconds
+	f.ok(f.OpenSetup(f.ctx))
+	_, err := f.CreateAdmin(f.ctx, "password 0")
+	f.ok(err)
+	tries := 0
+	for i := range 15 {
+		old, next := fmt.Sprint("password ", i), fmt.Sprint("password ", i+1)
+		stop := meanwhile(func() (string, error) { return f.LoginAdmin(f.ctx, old) })
+		time.Sleep(10 * time.Millisecond)
+		mine, err := f.ChangeAdmin(f.ctx, old, next)
+		f.ok(err)
+		sessions := stop()
+		tries += len(sessions)
+		for _, s := range sessions {
+			if in, err := f.AdminSession(f.ctx, s); in || err != nil {
+				t.Fatalf("a login with the old password outlives the new one: %v", err)
+			}
+		}
+		if in, _ := f.AdminSession(f.ctx, mine); !in {
+			t.Fatal("the admin is logged out too")
+		}
+	}
+
+	// "Changing" the password to itself must not undo a reset.
+	stop := meanwhile(func() (string, error) { return f.ChangeAdmin(f.ctx, "password 15", "password 15") })
+	time.Sleep(10 * time.Millisecond)
+	f.ok(f.ResetAdmin(f.ctx))
+	tries += len(stop())
+	if exists, _, err := f.Admin(f.ctx); exists || err != nil {
+		t.Errorf("the old password is back after a reset: %v", err)
+	}
+
+	tok, err := f.CreateToken(f.ctx, "Alice")
+	f.ok(err)
+	for range 15 {
+		stop := meanwhile(func() (string, error) { return f.Login(f.ctx, tok.Link) })
+		time.Sleep(3 * time.Millisecond)
+		tok, err = f.ReplaceToken(f.ctx, tok.ID)
+		f.ok(err)
+		sessions := stop()
+		tries += len(sessions)
+		for _, s := range sessions {
+			if _, err := f.Session(f.ctx, s); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("a login with the old link outlives the new one: %v", err)
+			}
+		}
+	}
+	if tries < 30 {
+		t.Errorf("only %d logins, so this proves nothing", tries)
+	}
 }
 
 func TestReopen(t *testing.T) {

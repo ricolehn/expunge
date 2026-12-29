@@ -87,25 +87,24 @@ func (w Writer) footer() string {
 }
 
 // status is the way to the status page. The personal link logs people in on
-// any device.
+// any device. If the admin has replaced it, only the admin gives out the new
+// one, because whoever had the old one may have entered this address.
 func (w Writer) status(d *doc, r *store.Run) {
-	page := ""
-	if r.Link != "" {
-		page = "t/" + r.Link
+	if r.Link == "" || r.Replaced {
+		d.button("See your status", w.url(""))
+		return
 	}
-	d.button("See your status", w.url(page))
-	if r.Link != "" {
-		d.small("This is your personal link. It always works, on every device. Keep it to yourself: whoever has it can see your status.")
-	}
+	d.button("See your status", w.url("t/"+r.Link))
+	d.small("This is your personal link. It always works, on every device. Keep it to yourself: whoever has it can see your status.")
 }
 
 // Confirm asks for a click on a link. The address may be mistyped, so this
 // email doesn't say anything about the person.
 func (w Writer) Confirm(_ *store.Run, secret string) store.Message {
 	d := w.doc("One tap, and everything else happens by itself.")
-	d.title("Is this your email address?")
+	d.title("Was that you?")
 	d.p("Hello,")
-	d.p("This address was entered on Expunge, a website that asks companies to delete personal data. If that was you, please confirm that it's yours. Then everything starts by itself.")
+	d.p("Somebody has signed on Expunge and entered this address. Expunge is a website that asks companies to delete personal data. If that was you, please confirm it. Then everything starts by itself.")
 	d.button("Confirm and start", w.url("confirm/"+secret))
 	d.small("The link works for 48 hours. Nothing is sent to any company before you have confirmed your address.")
 	d.small("If it wasn't you, you can ignore this email. Nothing will happen.")
