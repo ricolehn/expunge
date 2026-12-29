@@ -141,13 +141,20 @@ func (w *Worker) send(ctx context.Context) (time.Time, error) {
 		// From here on nothing may be cut short: the email goes out and its
 		// outcome is written down, even if the program is being stopped.
 		sending := context.WithoutCancel(ctx)
-		again, err := w.attempt(sending, d, r, q)
-		p.Next = w.now().Add(emailGap)
-		if p.Left == 0 {
-			p.Next = later(p.Next, p.Begun.Add(w.interval(len(runs))))
+		wait := func(until time.Time) error {
+			p.Next = later(w.now().Add(emailGap), until)
+			if p.Left == 0 {
+				p.Next = later(p.Next, p.Begun.Add(w.interval(len(runs))))
+			}
+			return w.setPace(sending, p)
 		}
-		p.Next = later(p.Next, again)
-		if err := errors.Join(err, w.setPace(sending, p)); err != nil {
+		// First without knowing the outcome, or a program that crashes again
+		// and again would send without a pause.
+		if err := wait(time.Time{}); err != nil {
+			return time.Time{}, errors.Join(err, w.Store.Settle(sending, r.ID, q.BrokerID, store.Outcome{State: store.RequestPlanned, Records: q.Records, Untouched: true}))
+		}
+		until, err := w.attempt(sending, d, r, q)
+		if err := errors.Join(err, wait(until)); err != nil {
 			return time.Time{}, err
 		}
 		// The last email frees the slot at once.

@@ -33,11 +33,12 @@
 <li>If a company answers after that, the answer is deleted when it arrives.</li>
 <li>Emails that companies have already received can't be taken back.</li>
 </ul>
-<p>Three things stay after that, without your name or address:</p>
+<p>Four things stay after that, without your name or address:</p>
 <ul>
 <li>for good, the total numbers of all finished runs together, for example how many companies answered,</li>
+<li>for good, the random code in the reply address that was made for you. Expunge needs it to recognise late answers and delete them,</li>
 <li>for one day, a fingerprint of your email address, so that nobody can get around the daily limit for emails by starting again,</li>
-<li>for {{.MemoryDays}} days, which companies were contacted at what time, but not for whom. This helps to sort late answers.</li>
+<li>for {{.MemoryDays}} days, which companies were contacted at what time, but not for whom. This keeps a late answer about you from being taken for one about somebody else.</li>
 </ul>
 
 <h2>Cookies</h2>

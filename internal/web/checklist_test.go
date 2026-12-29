@@ -191,7 +191,10 @@ func (f *whole) traces(texts ...string) []string {
 // the same pages, emails and commands that people use.
 func TestChecklist(t *testing.T) {
 	const perPerson, total = 7, 12
-	f := startWhole(t, 10, 4, func(c *config.Config) { c.DailyPerUser, c.DailyTotal = perPerson, total })
+	f := startWhole(t, 10, 4, func(c *config.Config) {
+		c.DailyPerUser, c.DailyTotal = perPerson, total
+		c.ReplyWait, c.DeleteAfter = 4*day, 3*day // instead of 45 and 30, to save time
+	})
 	form := func(b *browser, first, last string) string {
 		email := strings.ToLower(first) + "@" + strings.ToLower(last) + ".private.example"
 		b.at("/details/name").press("Continue", map[string]string{"first_name": first, "last_name": last, "country": "DE"})
@@ -383,13 +386,13 @@ func TestChecklist(t *testing.T) {
 			t.Errorf("the email says:\n%s", last.Text)
 		}
 	})
-	// Without anybody doing anything, the rest is gone a month later.
+	// Without anybody doing anything, the rest is gone some time later.
 	f.until("Carol's run is complete", 50*day, func() bool { return f.run(carolTag).State == store.StateComplete })
 	lap("Carol's run is complete")
-	f.pass(30*day + 2*time.Hour)
-	lap("a month later")
+	f.pass(f.cfg.DeleteAfter + 2*time.Hour)
+	lap("the time to keep the data is over")
 	if got := f.traces("Alberta", "Carlson", "private.example"); len(got) != 0 {
-		t.Errorf("30 days after the summary there is still: %v", got)
+		t.Errorf("after that time there is still: %v", got)
 	}
 	if sum, err := f.store.AllTotals(t.Context()); err != nil || sum.Runs != 2 || sum.Contacted != 24 {
 		t.Errorf("totals: %+v %v", sum, err)

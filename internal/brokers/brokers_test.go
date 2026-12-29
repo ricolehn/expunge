@@ -1,8 +1,10 @@
 package brokers
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -30,6 +32,16 @@ func TestSelectMatchesTheNumbersWePublish(t *testing.T) {
 		if us := with - without; us < 500 || us > 600 {
 			t.Errorf("%s: %d US brokers, but the text says about 550", country, us)
 		}
+	}
+}
+
+func TestImageHasTheSameDelistd(t *testing.T) {
+	b, err := os.ReadFile("../../Dockerfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "\nFROM ghcr.io/drumandbytes/delistd:" + Version() + "@sha256:"; !strings.Contains(string(b), want) {
+		t.Errorf("the lists are from Delistd %s, but the Dockerfile takes its program from another release", Version())
 	}
 }
 

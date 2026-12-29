@@ -309,7 +309,7 @@ func TestProgram(t *testing.T) {
 	}
 
 	out, err := p.command("check").CombinedOutput()
-	if shows(t, string(out), "ok +Settings: real emails", "ok +Companies: 21\\d to 2\\d\\d", "ok +Delistd: delistd v", "ok +Sending emails: ", "ok +Reading emails: "); err != nil {
+	if shows(t, string(out), "ok +Settings: real emails", `ok +Companies: 21\d to 2\d\d`, `ok +Delistd: delistd v?\d`, "ok +Sending emails: ", "ok +Reading emails: "); err != nil {
 		t.Errorf("check: %v\n%s", err, out)
 	}
 	if n := len(p.g.Emails()); n != 0 {

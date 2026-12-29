@@ -1,0 +1,10 @@
+# Only what the build needs, so that .env and the data can never get into an
+# image.
+*
+!cmd
+!internal
+!go.mod
+!go.sum
+# compared with the code by the tests
+!.env.example
+!Dockerfile

@@ -2,6 +2,7 @@ package worker
 
 import (
 	"encoding/json"
+	"errors"
 	"math/rand/v2"
 	"os"
 	"os/exec"
@@ -48,6 +49,14 @@ func TestKilledAtRandomMoments(t *testing.T) {
 	now, err := f.clock.MarshalText()
 	f.ok(err)
 	f.ok(os.WriteFile(clock, now, 0o600))
+	f.g.SetClock(func() time.Time { // when the step began that sends the email
+		var at time.Time
+		doc, err := os.ReadFile(clock)
+		if err := errors.Join(err, at.UnmarshalText(doc)); err != nil {
+			t.Error(err)
+		}
+		return at
+	})
 	doc, err := json.Marshal(job{Config: f.cfg, List: f.list, Delistd: f.w.Delistd.Path, CA: f.g.CAPEM, Clock: clock})
 	f.ok(err)
 	file := filepath.Join(t.TempDir(), "job")
@@ -105,6 +114,11 @@ func TestKilledAtRandomMoments(t *testing.T) {
 	}
 	if len(f.sent) < 20 {
 		t.Errorf("only %d of 40 emails", len(f.sent))
+	}
+	for i := 1; i < len(f.sent); i++ {
+		if gap := f.sent[i].email.At.Sub(f.sent[i-1].email.At); gap < emailGap {
+			t.Errorf("only %v between emails %d and %d", gap, i-1, i)
+		}
 	}
 }
 

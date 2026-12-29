@@ -1,0 +1,13 @@
+services:
+  expunge:
+    image: ghcr.io/ricolehn/expunge:latest   # or :beta, or a fixed version like :v1.3.4
+    restart: unless-stopped
+    stop_grace_period: 3m                    # lets an email that is on its way finish
+    ports:
+      - "127.0.0.1:8080:8080"                # put an HTTPS reverse proxy in front
+    env_file: .env
+    volumes:
+      - expunge-data:/data
+
+volumes:
+  expunge-data:

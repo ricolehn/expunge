@@ -41,6 +41,7 @@ const usage = `Usage: expunge <command>
 `
 
 func main() {
+	syscall.Umask(0o077) // the data is nobody else's business, also Delistd's files
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	context.AfterFunc(ctx, stop) // a second signal ends the program at once
 	p := program{in: os.Stdin, out: os.Stdout, log: os.Stderr, env: os.Getenv}
