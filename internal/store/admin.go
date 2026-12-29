@@ -104,6 +104,15 @@ func (s *Store) LoginAdmin(ctx context.Context, password string) (session string
 	return session, err
 }
 
+// CheckAdmin reports whether a password is the admin's.
+func (s *Store) CheckAdmin(ctx context.Context, password string) (bool, error) {
+	err := s.checkPassword(ctx, password)
+	if errors.Is(err, ErrPassword) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // ChangeAdmin replaces the password. Every other browser is logged out.
 func (s *Store) ChangeAdmin(ctx context.Context, old, password string) (session string, err error) {
 	if err := s.checkPassword(ctx, old); err != nil {

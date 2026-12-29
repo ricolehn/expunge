@@ -1,29 +1,44 @@
-{{define "main"}}{{$run := .Run}}{{$operator := .Operator}}{{$admin := .Admin}}{{with .Data}}
+{{define "main"}}{{$run := .Run}}{{$operator := .Operator}}{{$contact := .Contact}}{{with .Data}}
 <h1>My data</h1>
 <section class="card">
 <h2>What Expunge has about you</h2>
 <dl class="facts">
-{{range .Facts}}<div><dt>{{.Name}}</dt><dd>{{.Value}}</dd></div>
-{{else}}<div><dt>Details</dt><dd><span class="none">nothing yet</span></dd></div>
-{{end}}
-{{if .Contacted}}<div><dt>Companies {{if $run.DryRun}}in the test run{{else}}contacted{{end}}</dt><dd>{{num .Contacted}}</dd></div>{{end}}
-{{if not .Removed.IsZero}}<div><dt>Everything is deleted</dt><dd>on {{date .Removed}}</dd></div>{{end}}
+{{- range .Facts}}
+<div><dt>{{.Name}}</dt><dd>{{.Value}}</dd></div>
+{{- else}}
+<div><dt>Details</dt><dd>nothing yet</dd></div>
+{{- end}}
+{{- if .Contacted}}
+<div><dt>Companies {{if $run.DryRun}}in the test run{{else}}contacted{{end}}</dt><dd>{{num .Contacted}}</dd></div>
+{{- end}}
+{{- if not .Removed.IsZero}}
+<div><dt>Everything is deleted</dt><dd>on {{date .Removed}}</dd></div>
+{{- end}}
 </dl>
-{{if not $run.SubmittedAt.IsZero}}<p class="small">Your details are partly hidden here, in case somebody else finds your token. For a full copy or a correction, write to {{$operator}}: <a href="mailto:{{$admin}}">{{$admin}}</a></p>{{end}}
+{{if .Masked}}<p class="small">Your details are partly hidden here, in case somebody else finds your link. For a full copy or a correction, write to {{$operator}}: <a href="mailto:{{$contact}}">{{$contact}}</a></p>{{end}}
+<a class="button second" href="/">Back to my status</a>
 </section>
+{{with .Link}}
+<section class="card">
+<h2>Your personal link</h2>
+<p>It always works, on every device. Keep it to yourself.</p>
+{{template "link" .}}
+<form method="post" action="/logout"><button class="second">Log out on this device</button></form>
+</section>
+{{end}}
 {{if .Running}}
 <section class="card">
 <h2>Cancel the run</h2>
 <p>Nothing more is sent, and answers aren't read any more. Emails that are already sent can't be taken back. You can't continue the run later.</p>
 <details class="quiet">
-<summary><span>I want to cancel</span></summary>
+<summary>I want to cancel</summary>
 <form method="post" action="/data/cancel"><button class="danger">Cancel my run</button></form>
 </details>
 </section>
 {{end}}
 <section class="card">
 <h2>Delete everything</h2>
-<p>{{if .Running}}This also stops your run. {{end}}Your details, the list of companies and all emails about you are deleted, and your token stops working. Companies keep the emails they already have, and Expunge can't show you any results after this.</p>
+<p>{{if .Running}}This also stops your run. {{end}}Your details, the list of companies and all emails about you are deleted. Companies keep the emails they already have, and Expunge can't show you any results after this.</p>
 <form method="post" action="/data/delete">
 <div class="field{{if .Error}} bad{{end}}">
 {{with .Error}}<p class="error" id="sure-error" role="alert">{{.}}</p>{{end}}
@@ -32,5 +47,5 @@
 <button class="danger">Delete everything</button>
 </form>
 </section>
-<p class="small">More about your data and your rights is in the <a href="/privacy">privacy notice</a>.</p>
+<p class="small center">More about your data and your rights is in the <a href="/privacy">privacy notice</a>.</p>
 {{end}}{{end}}

@@ -1,0 +1,27 @@
+{{define "main"}}{{$operator := .Operator}}{{with .Data}}
+<div class="intro">
+<h1>Get your data deleted</h1>
+<p class="lead">Data brokers collect and sell details about you. Expunge asks {{.Reach.Always}} of them to delete yours, reads their answers and tells you the result.</p>
+</div>
+{{template "elsewhere" .Elsewhere}}
+{{with .Note}}<p class="note" role="status">{{.}}</p>{{end}}
+<form class="card" method="post" action="/login">
+<h2>Open your personal link</h2>
+<div class="field{{if .Error}} bad{{end}}">
+<label for="link">Your link</label>
+<p class="hint" id="link-hint">You get it from {{$operator}}. Tap it, or paste it here.</p>
+{{with .Error}}<p class="error" id="link-error" role="alert">{{.}}</p>{{end}}
+<input id="link" name="link" type="text" required autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="300" aria-describedby="link-hint{{if .Error}} link-error{{end}}"{{if .Error}} aria-invalid="true"{{end}}>
+</div>
+<button>Go on</button>
+</form>
+<section class="card">
+<h2>How it works</h2>
+<ol class="way">
+<li><strong>Enter your details</strong><p>Name, email address and country are enough.</p></li>
+<li><strong>Sign and confirm</strong><p>Then Expunge may write to the companies in your name.</p></li>
+<li><strong>Lean back</strong><p>Expunge writes the emails and reads the answers. On your own page you see who deleted your data.</p></li>
+</ol>
+</section>
+<p class="small center">Do you run this site? <a href="/admin">Open the dashboard</a></p>
+{{end}}{{end}}

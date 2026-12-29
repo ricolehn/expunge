@@ -1,32 +1,85 @@
-{{define "main"}}{{$dry := .Dry}}{{with .Data}}
-<div data-live="20">
-{{with .Phases}}<ol class="steps" aria-label="Phases of your run">
-{{- range .}}
-<li{{if .Done}} class="done"{{else if .Current}} class="now" aria-current="step"{{end}}><span>{{.Name}}{{if .Done}}<span class="hidden"> (done)</span>{{end}}</span></li>
-{{- end}}
-</ol>{{end}}
+{{define "main"}}{{with .Data}}
+<div class="stack" data-live="20">
+<div class="intro">
 <h1>{{.Headline}}</h1>
 <p class="lead">{{.Text}}</p>
-{{if not .Paused.IsZero}}<p class="note important"><strong>Sending is paused until {{date .Paused}}, {{.Paused.UTC.Format "15:04"}} UTC</strong>, because the email account doesn't take more emails at the moment. It goes on by itself.</p>{{end}}
-{{if or .Meter (not .Expected.IsZero) (not .Removed.IsZero)}}
-<div class="card">
-{{with .Meter}}{{template "meter" .}}{{end}}
-<dl class="facts">
-{{if not .Expected.IsZero}}<div><dt>Summary expected</dt><dd>around {{date .Expected}}</dd></div>{{end}}
-{{if not .Removed.IsZero}}<div><dt>Your data is deleted</dt><dd>on {{date .Removed}}</dd></div>{{end}}
-{{if ne .State "cancelled"}}<div><dt>US companies</dt><dd>{{if .US}}included{{else}}not included{{end}}{{if .CanChange}} · <a href="/us">Change<span class="hidden"> the choice about US companies</span></a>{{end}}</dd></div>{{end}}
-</dl>
 </div>
+{{if .Paused}}<p class="note warn">Expunge has to take a break at the moment. It goes on by itself, and nothing gets lost. You don't need to do anything.</p>{{end}}
+{{if gt .Position 1}}<section class="card"><p class="hero"><strong>{{.Position}}</strong><span>is your place in the queue</span></p></section>{{end}}
+{{$v := .}}{{with .Verdict}}
+<section class="card" aria-label="Your results">
+{{if $v.Test}}<p class="badge warn">Made up for this test run</p>{{end}}
+{{template "verdict" .}}
+<div class="answers">
+{{- range .Parts}}
+{{- if .Count}}
+<details id="{{.Answer}}">
+<summary><i class="dot {{.Answer}}"></i><span>{{.Title}}</span><strong>{{num .Count}}</strong></summary>
+<p class="small">{{.Meaning}}</p>
+{{- range .Groups}}{{if .Count}}
+<h3>{{.Title}} <span class="optional">{{num .Count}}</span></h3>
+<ul class="companies{{if .Links}} links{{end}}">
+{{- $links := .Links}}
+{{- range .Items}}
+<li>{{if and $links .URL}}<a href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{.Name}}</a>{{else}}{{.Name}}{{end}}{{if .US}} <span class="optional">US</span>{{end}}</li>
+{{- end}}
+</ul>
+{{- end}}{{end}}
+</details>
+{{- else}}
+<p class="row"><i class="dot {{.Answer}}"></i><span>{{.Title}}</span><strong>0</strong></p>
+{{- end}}
+{{- end}}
+</div>
+<details id="numbers" class="quiet">
+<summary>All numbers</summary>
+{{- range $v.Tables}}
+<table>
+{{with .Title}}<caption>{{.}}</caption>{{end}}
+<tr class="total"><th scope="row">Brokers contacted</th><td>{{num .Total}}</td></tr>
+{{- range .Rows}}
+<tr><th scope="row">{{.Title}}</th><td>{{num .Count}}</td></tr>
+{{- end}}
+</table>
+{{- end}}
+</details>
+<p class="small">{{$v.Reported}} Many companies never answer, so a high number of “No response” is normal.</p>
+</section>
 {{end}}
-{{with .Numbers}}
+{{if .Real}}{{template "start-real"}}{{end}}
+{{if not .Removed.IsZero}}{{if not .Way}}
+<p class="note">Everything about you is deleted here on <strong>{{date .Removed}}</strong>. You can also <a href="/data">delete it now</a>.</p>
+{{end}}{{end}}
+{{with .Way}}
 <section class="card">
-<h2>Answers so far</h2>
-{{template "numbers" .}}
-<p class="small">Many companies never answer, so a high number of “No response” is normal.</p>
+<h2>Where you are</h2>
+<ol class="way">
+{{- range .}}
+<li class="{{if .Done}}done{{else if .Now}}now{{else}}later{{end}}"{{if .Now}} aria-current="step"{{end}}><strong>{{.Title}}{{if .Done}}<span class="hidden"> (done)</span>{{end}}</strong><p>{{.Text}}</p>{{with .Meter}}{{template "meter" .}}{{end}}</li>
+{{- end}}
+</ol>
+{{if ne $v.State "complete"}}<p class="small">US companies are {{if $v.US}}included{{else}}not included{{end}}.{{if $v.CanChange}} <a href="/us">Change<span class="hidden"> the choice about US companies</span></a>{{end}}</p>{{end}}
 </section>
 {{end}}
 </div>
-{{if ne .State "cancelled"}}{{template "why" .}}{{end}}
-{{with .Mails}}{{template "mails" .}}{{end}}
-<p class="small">You can {{if ne .State "cancelled"}}cancel the run or {{end}}delete everything at any time under <a href="/data">My data</a>.</p>
+{{if .WhyTitle}}{{template "why" .}}{{end}}
+{{with .Link}}
+<section class="card">
+<h2>Your personal link</h2>
+<p>It always works, on every device. Save it, so that you can come back whenever you like. Keep it to yourself: whoever has it can see your status.</p>
+{{template "link" .}}
+</section>
+{{end}}
+{{with .Mails}}
+<section class="card">
+<h2>Emails you would get</h2>
+<p>This is a test run, so you only see them here.</p>
+<ul class="rows">
+{{- range .}}
+<li><a href="/mail/{{.ID}}">{{.Subject}}</a></li>
+{{- end}}
+</ul>
+</section>
+{{end}}
+<p class="small center">You can {{if .WhyTitle}}cancel your run or {{end}}delete everything at any time under <a href="/data">My data</a>.</p>
 {{end}}{{end}}

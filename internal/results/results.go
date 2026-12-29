@@ -169,7 +169,10 @@ func Of(q store.Request) Group {
 }
 
 // Item is one broker in the summary.
-type Item struct{ Name, Website, URL string }
+type Item struct {
+	Name, Website, URL string
+	US                 bool
+}
 
 // Section is the summary of one set of brokers.
 type Section struct {
@@ -216,7 +219,7 @@ func Summarize(requests []store.Request) *Summary {
 			continue
 		}
 		g := Of(q)
-		i := Item{Name: q.Name, Website: q.Website, URL: q.ResultURL}
+		i := Item{Name: q.Name, Website: q.Website, URL: q.ResultURL, US: q.US}
 		s.All.add(g, i)
 		if q.US {
 			s.US.add(g, i)

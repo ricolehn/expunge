@@ -3,34 +3,46 @@
 <head>
 <meta charset="utf-8">
 <title>{{.Title}} · Expunge</title>
+<meta name="description" content="Expunge asks data brokers to delete your data.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#eef3f1" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0e1412" media="(prefers-color-scheme: dark)">
 <link rel="icon" href="{{asset "icon.svg"}}" type="image/svg+xml">
+<link rel="apple-touch-icon" href="{{asset "icon.png"}}">
 <link rel="stylesheet" href="{{asset "style.css"}}">
 <script src="{{asset "app.js"}}" defer></script>
 </head>
-<body>
+<body{{if .Boss}} class="boss"{{end}}>
 <a class="skip" href="#main">Skip to the content</a>
 <header class="top">
-<div class="wrap">
-<a class="brand" href="/"><img src="{{asset "icon.svg"}}" alt="" width="28" height="28">Expunge</a>
-{{- if .Run}}
-<nav aria-label="Account">
-<a href="/data">My data</a>
-<form method="post" action="/logout"><button class="plain">Log out</button></form>
+<a class="brand" href="{{if .Boss}}/admin{{else}}/{{end}}"><img src="{{asset "icon.svg"}}" alt="" width="32" height="32">Expunge</a>
+{{- if .Boss}}
+<form method="post" action="/admin/logout"><button class="plain">Log out</button></form>
+<nav class="tabs" aria-label="Dashboard">
+<a href="/admin"{{if eq .Name "admin"}} aria-current="page"{{end}}>People</a>
+<a href="/admin/emails"{{if eq .Name "admin-emails"}} aria-current="page"{{end}}>Emails</a>
+<a href="/admin/password"{{if eq .Name "admin-password"}} aria-current="page"{{end}}>Password</a>
 </nav>
+{{- else if and .Run .Run.ID}}
+<nav aria-label="Your pages"><a class="plain" href="/data"{{if eq .Name "data"}} aria-current="page"{{end}}>My data</a></nav>
 {{- end}}
-</div>
 </header>
-{{- if .Dry}}
-<p class="dry"><strong>Test run.</strong> No emails are sent, neither to companies nor to you.</p>
+<main id="main">
+{{- with .Dry}}
+<p class="note warn">{{.}}</p>
 {{- end}}
-<main id="main" class="wrap">
-{{- with .Steps}}{{template "steps" .}}{{end}}
+{{- with .Steps}}
+<ol class="steps" aria-label="Your progress">
+{{- range .}}
+<li{{if .Done}} class="done"{{else if .Current}} class="now" aria-current="step"{{end}}>{{.Name}}{{if .Done}}<span class="hidden"> (done)</span>{{end}}</li>
+{{- end}}
+</ol>
+{{- end}}
 {{template "main" .}}
 </main>
-<footer class="wrap">
-<p>Run by {{.Operator}} · <a href="/privacy">Privacy notice</a></p>
+<footer>
+<p>{{if .Boss}}Expunge {{.Version}}{{else}}Run by {{.Operator}}{{end}} · <a href="/privacy">Privacy notice</a></p>
 </footer>
 </body>
 </html>

@@ -1,0 +1,96 @@
+{{define "main"}}{{with .Data}}
+<div class="intro">
+<p><a href="/admin">← All people</a></p>
+<h1>{{.Name}}{{if .Test}} <span class="badge warn">Test</span>{{end}}</h1>
+<p class="lead">{{.State}}</p>
+</div>
+{{with .Note}}<p class="note" role="status">{{.}}</p>{{end}}
+{{with .Error}}<p class="note wrong" role="alert">{{.}}</p>{{end}}
+{{if .Link}}
+<section class="card">
+<h2>Personal link</h2>
+<p>Send it to {{.Name}}. It leads to the form at first and to the results later. It always works, so it's also the right one if somebody has lost theirs.</p>
+{{template "link" .Link}}
+<div class="buttons">
+<button type="button" class="second" data-share="{{.Invite}}" hidden>Share</button>
+<a class="button second" href="{{.Mailto}}">Send by email</a>
+</div>
+</section>
+{{else}}
+<section class="card">
+<h2>Personal link</h2>
+<p>The link is stopped, so {{.Name}} can't open Expunge any more. You can make a new one.</p>
+<form method="post" action="/admin/people/{{.Token.ID}}/link"><button>Make a new link</button></form>
+</section>
+{{end}}
+{{if or .Verdict .Meter}}
+<section class="card" data-live="20">
+<h2>Progress</h2>
+{{with .Meter}}{{template "meter" .}}{{end}}
+{{with .Verdict}}
+{{if $.Data.Test}}<p class="note warn">This is a test run. No company was contacted, and the answers are made up.</p>{{end}}
+{{template "verdict" .}}
+<div class="answers">
+{{- range .Parts}}
+<p class="row"><i class="dot {{.Answer}}"></i><span>{{.Title}}</span><strong>{{num .Count}}</strong></p>
+{{- end}}
+</div>
+{{end}}
+</section>
+{{end}}
+<section class="card">
+<h2>Dates</h2>
+{{template "facts" .Dates}}
+</section>
+<section class="card">
+<h2>Manage</h2>
+<div class="actions">
+{{if .Link}}
+<details>
+<summary>Make a new link</summary>
+<p>For example if the old one got into the wrong hands. The old link stops working right away. The run goes on as before.</p>
+<form method="post" action="/admin/people/{{.Token.ID}}/link"><button class="second">Make a new link</button></form>
+</details>
+<details>
+<summary>Stop the link</summary>
+<p>{{.Name}} can't open Expunge any more. A run that has started goes on.</p>
+<form method="post" action="/admin/people/{{.Token.ID}}/stop-link"><button class="second">Stop the link</button></form>
+</details>
+{{end}}
+{{with .Run}}
+{{if .State.Running}}
+<details>
+<summary>Cancel the run</summary>
+<p>Nothing more is sent, and answers aren't read any more. Emails that are already sent can't be taken back. The run can't be continued later.</p>
+<form method="post" action="/admin/people/{{$.Data.Token.ID}}/cancel"><button class="danger">Cancel the run</button></form>
+</details>
+{{end}}
+<details>
+<summary>Export everything</summary>
+<p>For somebody who asks for a copy of their data. The file has everything they entered, so handle it with care and delete it afterwards.</p>
+<form method="post" action="/admin/people/{{$.Data.Token.ID}}/export">
+<div class="field">
+<label for="password">Your admin password</label>
+<input id="password" name="password" type="password" autocomplete="current-password" maxlength="200" required>
+</div>
+<button class="second">Download the file</button>
+</form>
+</details>
+<details>
+<summary>Delete everything</summary>
+<p>This stops the run and deletes the details, the list of companies and all emails about this person. Companies keep the emails they already have.</p>
+<form method="post" action="/admin/people/{{$.Data.Token.ID}}/delete">
+<label class="tick"><input type="checkbox" name="sure" value="yes" required><span>Yes, delete everything about this person. This can't be undone.</span></label>
+<button class="danger">Delete everything</button>
+</form>
+</details>
+{{else}}
+<details>
+<summary>Remove the invitation</summary>
+<p>The link stops working, and the name disappears from the list.</p>
+<form method="post" action="/admin/people/{{.Token.ID}}/delete"><button class="danger">Remove the invitation</button></form>
+</details>
+{{end}}
+</div>
+</section>
+{{end}}{{end}}

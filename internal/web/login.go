@@ -9,59 +9,96 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ricolehn/expunge/internal/mail"
 	"github.com/ricolehn/expunge/internal/store"
 )
 
 // notes are the messages other pages can show on the start page.
 var notes = map[string]string{
-	"again":   "Please log in again.",
-	"out":     "You are logged out.",
-	"deleted": "Everything about you is deleted. The last copies in the mailbox are removed within a few minutes. Your token doesn't work any more.",
+	"again":   "Please open your personal link again.",
+	"out":     "You are logged out on this device. Your personal link still works.",
+	"deleted": "Everything about you is deleted. The last copies in the mailbox are removed within a few minutes.",
 }
 
-type loginView struct{ Note, Error string }
+type startView struct {
+	Note, Error string
+	Elsewhere   string
+	Reach       reach
+}
 
-// home shows the login, or leads people to where they are in their run.
+// home shows what Expunge is, or leads people to where they are in their run.
 func (s *Server) home(w http.ResponseWriter, r *http.Request) error {
 	run, err := s.run(r)
 	if errors.Is(err, store.ErrNotFound) {
-		return s.render(w, r, http.StatusOK, "login", "Log in", nil, loginView{Note: notes[r.URL.Query().Get("m")]})
+		return s.start(w, r, http.StatusOK, notes[r.URL.Query().Get("m")], "")
 	}
 	if err != nil {
 		return err
+	}
+	if gone(run) {
+		return s.forgotten(w, r, run)
 	}
 	http.Redirect(w, r, s.place(run), http.StatusSeeOther)
 	return nil
 }
 
+// forgotten is all that is left of somebody: their link, and the day.
+func (s *Server) forgotten(w http.ResponseWriter, r *http.Request, run *store.Run) error {
+	when := "is being deleted from Expunge at this moment"
+	if !run.DeletedAt.IsZero() {
+		when = "was deleted from Expunge on " + mail.Date(run.DeletedAt)
+	}
+	return s.render(w, r, http.StatusOK, "message", "Expunge has forgotten you", run, messageView{Text: []string{"Everything about you " + when + ".", "To do it all again, ask " + s.operator() + " for a new link."}})
+}
+
+func (s *Server) start(w http.ResponseWriter, r *http.Request, status int, note, problem string) error {
+	write, err := s.writer(r)
+	if err != nil {
+		return err
+	}
+	return s.render(w, r, status, "start", "Get your data deleted", nil, startView{Note: note, Error: problem, Elsewhere: s.elsewhere(r), Reach: s.reach(write)})
+}
+
+const tooMany = "Too many attempts. Please wait 15 minutes and try again."
+
+// enter is where a personal link leads. It works again and again, on every
+// device.
+func (s *Server) enter(w http.ResponseWriter, r *http.Request) error {
+	return s.open(w, r, r.PathValue("link"))
+}
+
+// login takes a link or token that somebody pasted or typed.
 func (s *Server) login(w http.ResponseWriter, r *http.Request) error {
-	refuse := func(status int, text string) error {
-		return s.render(w, r, status, "login", "Log in", nil, loginView{Error: text})
+	return s.open(w, r, r.PostFormValue("link"))
+}
+
+func (s *Server) open(w http.ResponseWriter, r *http.Request, link string) error {
+	if run, err := s.run(r); err == nil && run.Link != "" && strings.EqualFold(run.Link, link) {
+		http.Redirect(w, r, "/", http.StatusSeeOther) // already here
+		return nil
 	}
 	from := client(r)
 	if !s.logins.allowed(from, s.now()) {
-		return refuse(http.StatusTooManyRequests, "Too many attempts. Please wait 15 minutes and try again.")
+		return s.start(w, r, http.StatusTooManyRequests, "", tooMany)
 	}
-	session, err := s.Store.Login(r.Context(), r.PostFormValue("token"), s.Config.DryRun)
+	session, err := s.Store.Login(r.Context(), link)
 	if errors.Is(err, store.ErrToken) {
 		s.logins.failed(from, s.now())
-		return refuse(http.StatusUnauthorized, "This token doesn't work. Please check it for typing mistakes. A token also stops working if nobody uses it for 14 days, or after everything is deleted.")
+		return s.start(w, r, http.StatusUnauthorized, "", "This link doesn't work. Maybe a part of it is missing, or you have got a newer one. If not, ask "+s.operator()+" for a new link.")
 	}
 	if err != nil {
 		return err
 	}
-	s.setCookie(w, session, 24*60*60)
+	s.setCookie(w, personCookie, session, store.SessionLife)
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 	return nil
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) error {
-	if c, err := r.Cookie(s.cookieName()); err == nil {
-		if err := s.Store.Logout(r.Context(), c.Value); err != nil {
-			return err
-		}
+	if err := s.Store.Logout(r.Context(), s.cookie(r, personCookie)); err != nil {
+		return err
 	}
-	s.setCookie(w, "", -1)
+	s.setCookie(w, personCookie, "", 0)
 	http.Redirect(w, r, "/?m=out", http.StatusSeeOther)
 	return nil
 }
@@ -71,8 +108,9 @@ const (
 	loginWindow = 15 * time.Minute
 )
 
-// limiter counts failed logins by address, in memory only. Guessing a token
-// is hopeless anyway; this keeps the attempts from costing anything.
+// limiter counts failed logins by address, in memory only. Guessing a link is
+// hopeless anyway; this keeps the attempts from costing anything. For the
+// admin's password it matters.
 type limiter struct {
 	mu   sync.Mutex
 	seen map[netip.Addr]*failures

@@ -1,0 +1,14 @@
+{{define "main"}}
+<div class="intro">
+<h1>Restart Expunge to go on</h1>
+<p class="lead">There is no admin password yet. It can only be chosen within 30 minutes after a start, so that nobody else gets there first.</p>
+</div>
+{{template "elsewhere" .Data.Elsewhere}}
+<section class="card">
+<h2>What to do</h2>
+<ol class="way">
+<li><strong>Restart Expunge</strong><p>On UNRAID, open Docker, click your Expunge container and then Restart.</p></li>
+<li><strong>Open this page again</strong><p>You can choose your password right away.</p></li>
+</ol>
+</section>
+{{end}}

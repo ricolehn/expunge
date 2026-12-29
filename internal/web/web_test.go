@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"html"
 	"io"
@@ -33,6 +34,7 @@ type site struct {
 	clock   time.Time
 	log     *logs
 	woken   int
+	tested  int // how often somebody has started the mail test
 }
 
 // logs collects what is logged.
@@ -86,7 +88,7 @@ func (s *site) open(list *brokers.List, wake func()) {
 	s.Cleanup(func() { _ = db.Close() })
 	db.Now = func() time.Time { return s.clock }
 	s.store = db
-	s.handler, err = (&Server{Config: s.cfg, Store: db, Brokers: list, Log: s.logger(), Wake: wake}).Handler()
+	s.handler, err = (&Server{Config: s.cfg, Store: db, Brokers: list, Log: s.logger(), Wake: wake, TestMail: func(context.Context) error { s.tested++; return nil }}).Handler()
 	s.ok(err)
 }
 
@@ -99,18 +101,19 @@ func (s *site) ok(err error) {
 	}
 }
 
-func (s *site) token(label string) string {
+// invite makes a personal link and returns its address.
+func (s *site) invite(label string) string {
 	s.Helper()
-	_, secret, err := s.store.CreateToken(s.Context(), label)
+	t, err := s.store.CreateToken(s.Context(), label)
 	s.ok(err)
-	return secret
+	return "/t/" + t.Link
 }
 
 // browser is one person's browser on one page.
 type browser struct {
 	*site
 	c      *http.Client
-	token  string
+	home   string      // the personal link
 	head   http.Header // sent with every request
 	status int
 	path   string
@@ -250,22 +253,16 @@ func (b *browser) hides(texts ...string) *browser {
 	return b
 }
 
-// login uses a new token and returns the browser on the first page.
+// login opens a new personal link.
 func (s *site) login(label string) *browser {
 	s.Helper()
 	b := s.browser()
-	b.token = s.token(label)
+	b.home = s.invite(label)
 	return b.again()
 }
 
-// again logs in with the same token if necessary, which it is after a day.
-func (b *browser) again() *browser {
-	b.Helper()
-	if b.get("/"); b.path != "/" {
-		return b
-	}
-	return b.press("Log in", map[string]string{"token": b.token})
-}
+// again opens the same link again.
+func (b *browser) again() *browser { b.Helper(); return b.get(b.home) }
 
 func (b *browser) run() *store.Run {
 	b.Helper()
@@ -289,10 +286,30 @@ var private = []string{"Zoë", "Sørensen", "Maiden", "zoe@", "old.zoe", "privat
 // details fills in the whole form.
 func (b *browser) details(country string) *browser {
 	b.Helper()
-	b.at("/details/name").press("Continue", map[string]string{"first_name": "Zoë", "last_name": "Sørensen-Müller", "previous_names": "Zoë Maiden", "country": country})
-	b.at("/details/contact").press("Continue", map[string]string{"email": "zoe@private.example", "other_emails": "old.zoe@private.example", "phone": "+49 30 123 4567"})
-	b.at("/details/address").press("Continue", map[string]string{"street": "Secret Street 1", "postal_code": "88131", "city": "Lindau", "state": "Bavaria", "previous_addresses": "Old Street 2, Hamburg", "birth_date": "1990-04-23"})
-	return b.at("/details/check")
+	return b.at("/details").press("Continue", map[string]string{"first_name": "Zoë", "last_name": "Sørensen-Müller", "previous_names": "Zoë Maiden", "country": country,
+		"email": "zoe@private.example", "other_emails": "old.zoe@private.example", "phone": "+49 30 123 4567",
+		"street": "Secret Street 1", "postal_code": "88131", "city": "Lindau", "state": "Bavaria", "previous_addresses": "Old Street 2, Hamburg", "birth_date": "1990-04-23"})
+}
+
+// choose answers the question about US companies, if there is one.
+func (b *browser) choose(us bool) *browser {
+	b.Helper()
+	if !b.cfg.OfferUS {
+		return b
+	}
+	return b.at("/us").press("Continue", map[string]string{"us": map[bool]string{true: "yes"}[us]})
+}
+
+// sign signs with the right name.
+func (b *browser) sign() *browser {
+	b.Helper()
+	return b.at("/sign").press("Sign", map[string]string{"agree": "yes", "name": "Zoë Sørensen-Müller"}).at("/email")
+}
+
+// confirm opens the link in the newest email.
+func (b *browser) confirm() *browser {
+	b.Helper()
+	return b.get(b.link(b.run().ID)).press("Yes, it's mine. Start now", nil).at("/status")
 }
 
 // link returns the newest confirmation link that would be sent.
@@ -323,15 +340,19 @@ func (s *site) link(run string) string {
 // signed brings somebody up to the queue.
 func (s *site) signed(label string, us bool) *browser {
 	s.Helper()
-	b := s.login(label).details("DE")
+	b := s.login(label).details("DE").choose(us)
 	// everyone has an address of their own
-	b.get("/details/contact?then=check").press("Continue", map[string]string{"email": "zoe@" + strings.ToLower(label) + ".private.example"})
-	b.at("/details/check").press("Yes, send me the confirmation link", nil).at("/email")
-	b.get(s.link(b.run().ID)).press("Yes, it's mine", nil)
-	if s.cfg.OfferUS {
-		b.at("/us").press("Continue", map[string]string{"us": map[bool]string{true: "yes"}[us]})
-	}
-	return b.at("/sign").press("Sign and start", map[string]string{"agree": "yes", "name": "Zoë Sørensen-Müller"}).at("/status")
+	b.get("/details").press("Continue", map[string]string{"email": "zoe@" + strings.ToLower(label) + ".private.example"})
+	return b.sign().confirm()
+}
+
+const password = "correct horse battery"
+
+// admin opens the dashboard and chooses the password.
+func (s *site) admin() *browser {
+	s.Helper()
+	s.ok(s.store.OpenSetup(s.Context()))
+	return s.browser().get("/admin").press("Save and open the dashboard", map[string]string{"password": password, "again": password}).at("/admin")
 }
 
 var noMail = func(*store.Run, string) store.Message { return store.Message{Subject: "x", Text: "x", HTML: "x"} }
@@ -371,5 +392,7 @@ func (s *site) complete(run string) {
 	requests, err := s.store.Requests(s.Context(), run)
 	s.ok(err)
 	sum := results.Summarize(requests)
-	s.ok(s.store.Complete(s.Context(), run, sum.Totals(), func(r *store.Run, _ string) store.Message { return mail.Writer{Config: s.cfg}.Summary(r, sum) }))
+	s.ok(s.store.Complete(s.Context(), run, sum.Totals(), func(r *store.Run, _ string) store.Message {
+		return mail.NewWriter(time.Time{}, s.cfg, s.clock).Summary(r, sum)
+	}))
 }

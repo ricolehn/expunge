@@ -1,11 +1,3 @@
-{{define "steps"}}
-<ol class="steps" aria-label="Your progress">
-{{- range .}}
-<li{{if .Done}} class="done"{{else if .Current}} class="now" aria-current="step"{{end}}><span>{{.Name}}{{if .Done}}<span class="hidden"> (done)</span>{{end}}</span></li>
-{{- end}}
-</ol>
-{{end}}
-
 {{define "field"}}
 <div class="field{{if .Bad}} bad{{end}}">
 <label for="{{.Name}}">{{.Label}}{{if not .Required}} <span class="optional">optional</span>{{end}}</label>
@@ -20,68 +12,49 @@
 </div>
 {{end}}
 
+{{define "password"}}
+<div class="field{{if .Bad}} bad{{end}}">
+<label for="{{.Name}}">{{.Label}}</label>
+{{- if .Hint}}<p class="hint" id="{{.Name}}-hint">{{.Hint}}</p>{{end}}
+<input id="{{.Name}}" name="{{.Name}}" type="password" autocomplete="{{.Autocomplete}}" maxlength="200" required{{with .Describe}} aria-describedby="{{.}}"{{end}}>
+</div>
+{{end}}
+
 {{define "why"}}
-<section class="why">
+<section class="note why">
 <h2>{{.WhyTitle}}</h2>
 <p>{{.WhyText}}</p>
 </section>
 {{end}}
 
+{{define "facts"}}
+<dl class="facts">
+{{- range .}}
+<div><dt>{{.Name}}</dt><dd>{{.Value}}</dd></div>
+{{- end}}
+</dl>
+{{end}}
+
 {{define "meter"}}
 <div class="meter">
-<p><span>{{.Label}}</span><strong>{{.Text}}</strong></p>
-<div role="progressbar" aria-label="{{.Label}}" aria-valuemin="0" aria-valuemax="{{.Total}}" aria-valuenow="{{.Done}}" aria-valuetext="{{.Text}}">
-<svg width="100%" height="12" aria-hidden="true"><rect class="track" width="100%" height="12" rx="6"/>{{if .Done}}<rect class="fill" width="{{printf "%.2f" .Percent}}%" height="12" rx="6"/>{{end}}</svg>
-</div>
+<p><span>{{.Label}}</span> <strong>{{.Text}}</strong></p>
+<svg width="100%" height="8" role="img" aria-label="{{.Label}}: {{.Text}}"><rect class="track" width="100%" height="8"/>{{if .Done}}<rect class="fill" width="{{printf "%.2f" .Percent}}%" height="8" rx="4"/>{{end}}</svg>
 </div>
 {{end}}
 
-{{define "numbers"}}
-<ul class="numbers">
-{{- range .}}
-<li class="row">{{template "group" .}}</li>
-{{- end}}
-</ul>
+{{define "verdict"}}
+<p class="hero"><strong>{{num .Gone}}</strong> of {{num .Total}} {{if eq .Total 1}}company{{else}}companies{{end}}<span>say {{.Whose}} is gone{{if not .Final}} so far{{end}}</span></p>
+<svg class="bar" width="100%" height="16" role="img" aria-label="{{range .Parts}}{{.Title}}: {{num .Count}}. {{end}}">
+{{- range .Parts}}{{if .Count}}<rect class="{{.Answer}}" x="{{printf "%.2f" .From}}%" width="{{printf "%.2f" .Percent}}%" height="16"><title>{{.Title}}: {{num .Count}}</title></rect>{{end}}{{end}}
+{{- range .Parts}}{{if and .Count .From}}<rect class="cut" x="{{printf "%.2f" .From}}%" width="2" height="16" transform="translate(-1)"/>{{end}}{{end -}}
+</svg>
 {{end}}
 
-{{define "groups"}}
-<div class="groups">
-{{- range .}}
-{{- if .Count}}
-<details>
-<summary>{{template "group" .}}</summary>
-<p>{{.Meaning}}</p>
-{{template "companies" .}}
-</details>
-{{- else}}
-<p class="row">{{template "group" .}}</p>
-{{- end}}
-{{- end}}
+{{define "link"}}
+<div class="copy">
+<input type="text" readonly value="{{.}}" aria-label="Personal link">
+<button type="button" class="second" data-copy="{{.}}" hidden>Copy</button>
 </div>
-{{end}}
-
-{{define "group"}}<span class="name">{{.Title}}</span><strong>{{num .Count}}</strong><svg width="100%" height="8" aria-hidden="true"><rect class="track" width="100%" height="8" rx="4"/>{{if .Count}}<rect class="fill" width="{{printf "%.2f" .Percent}}%" height="8" rx="4"/>{{end}}</svg>{{end}}
-
-{{define "companies"}}
-<ul class="companies">
-{{- $links := .Links}}
-{{- range .Items}}
-<li>{{if and $links .URL}}<a href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{.Name}}</a>{{else}}{{.Name}}{{end}}</li>
-{{- end}}
-</ul>
-{{end}}
-
-{{define "mails"}}
-<section>
-<h2>Emails you would get</h2>
-<p>This is a test run, so they are only shown here.</p>
-{{- range .}}
-<details>
-<summary><span>{{.Subject}}</span></summary>
-<pre class="mail">{{linked .Text}}</pre>
-</details>
-{{- end}}
-</section>
 {{end}}
 
 {{define "signature"}}
@@ -96,10 +69,20 @@
 </div>
 {{end}}
 
+{{define "start-real"}}
+<form class="card" method="post" action="/start-real">
+<h2>Ready for the real thing?</h2>
+<p>Real requests are possible now. Your details are kept, so you only have to sign and to confirm your email address.</p>
+<button>Start for real</button>
+</form>
+{{end}}
+
 {{define "start-over"}}
 <details class="quiet">
-<summary><span>Something in my details is wrong</span></summary>
-<p>Your details are partly hidden after you have sent the form, so they can't be corrected one by one. You can empty the form and fill it in again. Nothing has been sent to any company yet.</p>
+<summary>Something in my details is wrong</summary>
+<p>Your details are partly hidden now, so they can't be corrected one by one. You can empty the form and fill it in again. Nothing has been sent to any company yet.</p>
 <form method="post" action="/start-over"><button class="second">Empty the form and start over</button></form>
 </details>
 {{end}}
+
+{{define "elsewhere"}}{{with .}}<p class="note warn">You have opened Expunge at an address where logging in doesn't work. Please use <a href="{{.}}">{{.}}</a></p>{{end}}{{end}}

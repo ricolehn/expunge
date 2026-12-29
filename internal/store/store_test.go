@@ -222,6 +222,21 @@ func TestLink(t *testing.T) {
 	f.now = f.now.Add(sessionLife)
 	_, err = f.Session(f.ctx, s3)
 	f.is(err, ErrNotFound)
+
+	// An invitation can be taken back as long as nobody has used it.
+	f.is(f.RemoveToken(f.ctx, tok.ID), ErrState)
+	s4, err := f.Login(f.ctx, other.Link)
+	f.ok(err)
+	f.ok(f.RemoveToken(f.ctx, other.ID))
+	_, err = f.Session(f.ctx, s4)
+	f.is(err, ErrNotFound)
+	_, err = f.Login(f.ctx, other.Link)
+	f.is(err, ErrToken)
+	f.is(f.RemoveToken(f.ctx, other.ID), ErrState)
+	f.is(f.SaveDetails(f.ctx, other.ID, details("bob@private.example"), false), ErrState)
+	if all, err := f.Tokens(f.ctx); err != nil || len(all) != 1 || all[0].ID != tok.ID {
+		t.Errorf("links: %+v, %v", all, err)
+	}
 }
 
 // With another EXPUNGE_SECRET nothing old may work, and everything new must.
@@ -924,6 +939,11 @@ func TestAdmin(t *testing.T) {
 
 	_, err = f.LoginAdmin(f.ctx, "Correct horse")
 	f.is(err, ErrPassword)
+	for password, want := range map[string]bool{"correct horse": true, "Correct horse": false, "": false} {
+		if ok, err := f.CheckAdmin(f.ctx, password); err != nil || ok != want {
+			t.Errorf("%q: %v, %v", password, ok, err)
+		}
+	}
 	second, err := f.LoginAdmin(f.ctx, "correct horse")
 	f.ok(err)
 	in := func(session string) bool {

@@ -3,7 +3,6 @@ package main
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -15,7 +14,7 @@ import (
 	"github.com/ricolehn/expunge/internal/brokers"
 	"github.com/ricolehn/expunge/internal/config"
 	"github.com/ricolehn/expunge/internal/person"
-	"github.com/ricolehn/expunge/internal/results"
+	"github.com/ricolehn/expunge/internal/record"
 	"github.com/ricolehn/expunge/internal/store"
 	"github.com/ricolehn/expunge/internal/worker"
 )
@@ -45,47 +44,59 @@ func dash(s string) string {
 	return s
 }
 
-// ---- tokens ----
+// ---- the dashboard ----
+
+func (p program) adminReset(ctx context.Context, c *config.Config, s *store.Store, _ []string) error {
+	if err := s.ResetAdmin(ctx); err != nil {
+		return err
+	}
+	p.say("The old admin password doesn't work any more. Open this page within 30 minutes and")
+	p.say("choose a new one:")
+	p.say("")
+	p.say("  %s", c.URL("admin"))
+	return nil
+}
+
+// ---- personal links ----
 
 func (p program) tokenCreate(ctx context.Context, c *config.Config, s *store.Store, args []string) error {
 	f := flag.NewFlagSet("token create", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	label := f.String("label", "", "")
 	if err := f.Parse(args); err != nil || f.NArg() > 0 || strings.TrimSpace(*label) == "" {
-		return errors.New(`please say whom the token is for: expunge token create --label "Alice"`)
+		return errors.New(`please say whom the link is for: expunge token create --label "Alice"`)
 	}
-	t, secret, err := s.CreateToken(ctx, strings.TrimSpace(*label))
+	t, err := s.CreateToken(ctx, strings.TrimSpace(*label))
 	if err != nil {
 		return err
 	}
-	p.showToken(c, t, secret)
+	p.showLink(c, t)
 	return nil
 }
 
-func (p program) showToken(c *config.Config, t store.Token, secret string) {
-	p.say("Token for %s: %s", t.Label, secret)
-	p.say("Website:   %s", c.BaseURL)
+func personal(c *config.Config, t store.Token) string { return c.URL("t/" + t.Link) }
+
+func (p program) showLink(c *config.Config, t store.Token) {
+	p.say("The personal link for %s:", t.Label)
 	p.say("")
-	p.say("This is the only time the token is shown. Send it over a private channel:")
-	p.say("whoever has it can log in as this person.")
-	if t.UsedAt.IsZero() {
-		p.say("It works until %s if nobody uses it before that.", date(t.ExpiresAt))
-	}
-	p.say("Its ID for other commands is %s.", t.ID)
+	p.say("  %s", personal(c, t))
+	p.say("")
+	p.say("It always works. Send it over a private channel: whoever has it can see the status")
+	p.say("of this person. The ID for other commands is %s.", t.ID)
 }
 
-func (p program) tokenList(ctx context.Context, _ *config.Config, s *store.Store, _ []string) error {
+func (p program) tokenList(ctx context.Context, c *config.Config, s *store.Store, _ []string) error {
 	tokens, err := s.Tokens(ctx)
 	if err != nil {
 		return err
 	}
-	rows := [][]string{{"TOKEN ID", "LABEL", "STATUS", "CREATED", "EXPIRES", "RUN ID", "RUN"}}
+	rows := [][]string{{"TOKEN ID", "LABEL", "STATUS", "CREATED", "RUN ID", "RUN", "LINK"}}
 	for _, t := range tokens {
-		expires := date(t.ExpiresAt)
-		if t.Status(s.Now()) == "used" {
-			expires = "-"
+		link := personal(c, t)
+		if !t.RevokedAt.IsZero() {
+			link = "-"
 		}
-		rows = append(rows, []string{t.ID, t.Label, t.Status(s.Now()), date(t.CreatedAt), expires, dash(t.RunID), dash(string(t.RunState))})
+		rows = append(rows, []string{t.ID, dash(t.Label), t.Status(), date(t.CreatedAt), dash(t.RunID), dash(string(t.RunState)), link})
 	}
 	return p.table(rows)
 }
@@ -98,7 +109,7 @@ func (p program) tokenRevoke(ctx context.Context, _ *config.Config, s *store.Sto
 	if err := s.RevokeToken(ctx, id); err != nil {
 		return missing(err, "token", id)
 	}
-	p.say("Nobody can log in with this token any more.")
+	p.say("This link doesn't work any more.")
 	tokens, err := s.Tokens(ctx)
 	if err != nil {
 		return err
@@ -116,12 +127,12 @@ func (p program) tokenReplace(ctx context.Context, c *config.Config, s *store.St
 	if err != nil {
 		return err
 	}
-	t, secret, err := s.ReplaceToken(ctx, id)
+	t, err := s.ReplaceToken(ctx, id)
 	if err != nil {
 		return missing(err, "token", id)
 	}
-	p.say("The old token has stopped working.")
-	p.showToken(c, t, secret)
+	p.say("The old link has stopped working.")
+	p.showLink(c, t)
 	return nil
 }
 
@@ -154,7 +165,18 @@ func (p program) status(ctx context.Context, c *config.Config, s *store.Store, _
 	if err != nil {
 		return err
 	}
-	p.say("Last 24 hours:  %d of %d emails to companies", recent, c.DailyTotal)
+	first, err := s.MetaTime(ctx, store.MetaFirstRequest)
+	if err != nil {
+		return err
+	}
+	p.say("Last 24 hours:  %d of %d emails to companies", recent, c.Quota(first).Total(s.Now()))
+	trouble, err := worker.Trouble(ctx, s)
+	if err != nil {
+		return err
+	}
+	for _, line := range trouble {
+		p.say("PROBLEM:        %s", line)
+	}
 	t, err := s.AllTotals(ctx)
 	if err != nil {
 		return err
@@ -224,84 +246,16 @@ func (p program) resume(ctx context.Context, _ *config.Config, s *store.Store, _
 
 // ---- runs ----
 
-// record is everything the database has about a person, for answering a
-// request for a copy of the data.
-type record struct {
-	Exported      time.Time      `json:"exported_at"`
-	Token         string         `json:"token_label,omitempty"`
-	State         store.State    `json:"state"`
-	DryRun        bool           `json:"dry_run"`
-	Details       person.Details `json:"details"`
-	US            bool           `json:"us_companies"`
-	Authorization *signed        `json:"authorization,omitempty"`
-	Created       *time.Time     `json:"created_at,omitempty"`
-	Confirmed     *time.Time     `json:"email_confirmed_at,omitempty"`
-	Started       *time.Time     `json:"started_at,omitempty"`
-	Finished      *time.Time     `json:"finished_at,omitempty"`
-	Requests      []request      `json:"requests"`
-	Emails        string         `json:"emails"`
-}
-
-type signed struct {
-	Text string    `json:"text"`
-	Name string    `json:"signed_name"`
-	At   time.Time `json:"signed_at"`
-}
-
-type request struct {
-	Company string     `json:"company"`
-	Website string     `json:"website,omitempty"`
-	At      *time.Time `json:"contacted_at,omitempty"`
-	Result  string     `json:"result"`
-	URL     string     `json:"result_url,omitempty"`
-}
-
-func maybe(t time.Time) *time.Time {
-	if t.IsZero() {
-		return nil
-	}
-	t = t.UTC()
-	return &t
-}
-
 func (p program) runExport(ctx context.Context, _ *config.Config, s *store.Store, args []string) error {
 	id, err := one(args, "run ID")
 	if err != nil {
 		return err
 	}
-	r, err := s.Run(ctx, id)
+	r, err := record.Of(ctx, s, id)
 	if err != nil {
 		return missing(err, "run", id)
 	}
-	out := record{Exported: s.Now().UTC(), State: r.State, DryRun: r.DryRun, Details: r.Details, US: r.US, Created: maybe(r.CreatedAt), Confirmed: maybe(r.ConfirmedAt),
-		Started: maybe(r.StartedAt), Finished: maybe(r.FinishedAt), Requests: []request{}, Emails: "The emails themselves are in the mailbox, under the label Expunge/" + r.Tag + "."}
-	if !r.SignedAt.IsZero() {
-		out.Authorization = &signed{r.Authorization, r.SignedName, r.SignedAt.UTC()}
-	}
-	tokens, err := s.Tokens(ctx)
-	if err != nil {
-		return err
-	}
-	for _, t := range tokens {
-		if t.RunID == id {
-			out.Token = t.Label
-		}
-	}
-	requests, err := s.Requests(ctx, id)
-	if err != nil {
-		return err
-	}
-	for _, q := range requests {
-		e := request{Company: q.Name, Website: q.Website, At: maybe(q.FinishedAt), Result: "Not contacted yet", URL: q.ResultURL}
-		if q.State != store.RequestPlanned && q.State != store.RequestSending {
-			e.Result = results.Of(q).Title()
-		}
-		out.Requests = append(out.Requests, e)
-	}
-	enc := json.NewEncoder(p.out)
-	enc.SetIndent("", "  ")
-	enc.SetEscapeHTML(false)
-	return enc.Encode(out)
+	return r.Write(p.out)
 }
 
 func (p program) runCancel(ctx context.Context, _ *config.Config, s *store.Store, args []string) error {
@@ -334,7 +288,7 @@ func (p program) runDelete(ctx context.Context, _ *config.Config, s *store.Store
 		return errors.New("this run is already deleted")
 	}
 	p.say("This stops run %s and deletes everything about the person: details, results, emails", id)
-	p.say("and the token. It can't be undone. Type yes to go on:")
+	p.say("and the name of the link. It can't be undone. Type yes to go on:")
 	answer, _ := bufio.NewReader(p.in).ReadString('\n')
 	if strings.TrimSpace(strings.ToLower(answer)) != "yes" {
 		return errors.New("nothing was deleted")
@@ -393,12 +347,8 @@ func (p program) check(ctx context.Context, c *config.Config) error {
 	if c.Mail.Password == "" {
 		p.say("note     Mail account: not tested, because EXPUNGE_GMAIL_APP_PASSWORD isn't set")
 	} else {
-		result("Sending emails", w.SMTP.Check(ctx), fmt.Sprintf("the login at %s works", c.Mail.SMTPHost))
-		box, err := w.Mailbox.Check(ctx)
-		if err == nil && box.Trash == "" {
-			err = errors.New("the login works, but the trash isn't visible over IMAP, so Expunge couldn't delete emails for good. In Gmail, open Settings, Labels and tick “Show in IMAP” for Trash")
-		}
-		result("Reading emails", err, fmt.Sprintf("the login at %s works", c.Mail.IMAPHost))
+		result("Sending emails", w.CheckSending(ctx), fmt.Sprintf("the login at %s works", c.Mail.SMTPHost))
+		result("Reading emails", w.CheckMailbox(ctx), fmt.Sprintf("the login at %s works", c.Mail.IMAPHost))
 	}
 	if bad > 0 {
 		return fmt.Errorf("%d of the checks failed", bad)

@@ -1,18 +1,21 @@
 {{define "main"}}{{$dry := .Dry}}{{with .Data}}
-<div data-live="10">
-<h1>{{if $dry}}Confirm your email address{{else}}Check your inbox{{end}}</h1>
-{{with .Note}}<p class="note" role="status">{{.}}</p>{{end}}
+<div class="stack" data-live="10">
+<div class="intro">
+<h1>{{if $dry}}One last tap{{else}}Check your inbox{{end}}</h1>
 {{if $dry}}
-<p class="lead">In a real run, this email would go to <strong>{{.Masked}}</strong>. Open the link in it to go on.</p>
-{{range .Mails}}<pre class="mail">{{linked .Text}}</pre>{{end}}
+<p class="lead">In a real run, you would now get an email at <strong>{{.Masked}}</strong>. This is a test run, so you can open it here.</p>
 {{else}}
-<p class="lead">We've sent a link to <strong>{{.Masked}}</strong>. Open it and press the button there. It works for 48 hours.</p>
-<p>Nothing in your inbox? Look in the spam folder too. Nothing is sent to any company before you have confirmed your address and signed the authorization.</p>
+<p class="lead">We've sent an email to <strong>{{.Masked}}</strong>. Open it and tap the button. Then everything starts by itself.</p>
 {{end}}
 </div>
+{{with .Note}}<p class="note" role="status">{{.}}</p>{{end}}
+{{if $dry}}{{with .Mail}}<a class="button" href="/mail/{{.ID}}">Open the email</a>{{end}}{{end}}
+</div>
+{{if .Real}}{{template "start-real"}}{{end}}
+{{if not $dry}}<p>Nothing in your inbox? Look in the spam folder too. The link works for 48 hours. Nothing is sent to any company before you have confirmed your address.</p>{{end}}
 <form method="post" action="/email/resend"><button class="second">Send a new link</button></form>
 <details class="quiet"{{if .Error}} open{{end}}>
-<summary><span>I made a mistake in my email address</span></summary>
+<summary>I made a mistake in my email address</summary>
 <form method="post" action="/email/change">
 <div class="field{{if .Error}} bad{{end}}">
 <label for="email">Your correct email address</label>

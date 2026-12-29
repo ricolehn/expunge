@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,40 +16,104 @@ import (
 
 const day = 24 * time.Hour
 
-// line is one row of the numbers: a name, a bar and a figure.
-type line struct {
-	Title   string
-	Count   int
-	Percent float64 // of all contacted companies
-	Meaning string
-	Items   []results.Item
-	Links   bool // the person can go on alone at these companies
+// ---- is my data gone? ----
+
+// verdict answers the question in numbers.
+type verdict struct {
+	Whose       string // "your data" or "the data"
+	Gone, Total int
+	Final       bool
+	Parts       []part
 }
 
-// lines lists every group, also the empty ones, so that everyone can check
-// that they add up.
-func lines(s results.Section, live bool) []line {
-	var out []line
-	for _, g := range results.Groups {
-		l := line{Title: g.Title(), Count: s.Counts[g], Meaning: g.Meaning(), Items: s.Items[g], Links: g == results.Skipped}
-		if live && g == results.NoResponse {
+// part is one of the four answers, with the companies behind it.
+type part struct {
+	Answer         results.Answer
+	Title, Meaning string
+	Count          int
+	From, Percent  float64 // where it is in the bar
+	Groups         []group
+}
+
+// group is a line of the summary.
+type group struct {
+	Title, Meaning string
+	Count          int
+	Items          []results.Item
+	Links          bool // the person can go on alone at these companies
+}
+
+func groups(s results.Section, of []results.Group, final bool) []group {
+	var out []group
+	for _, g := range of {
+		l := group{Title: g.Title(), Meaning: g.Meaning(), Count: s.Counts[g], Items: s.Items[g], Links: g == results.Skipped}
+		if !final && g == results.NoResponse {
 			l.Title = "No response yet"
-		}
-		if s.Total > 0 {
-			l.Percent = 100 * float64(l.Count) / float64(s.Total)
 		}
 		out = append(out, l)
 	}
 	return out
 }
 
+func judge(s results.Section, final bool) *verdict {
+	v := &verdict{Whose: "your data", Gone: s.Count(results.Gone), Total: s.Total, Final: final}
+	from := 0.0
+	for _, a := range results.Answers {
+		p := part{Answer: a, Title: a.Title(final), Meaning: a.Meaning(final), Count: s.Count(a), From: from, Groups: groups(s, a.Groups(), final)}
+		if s.Total > 0 {
+			p.Percent = 100 * float64(p.Count) / float64(s.Total)
+		}
+		from += p.Percent
+		v.Parts = append(v.Parts, p)
+	}
+	return v
+}
+
+// forAdmin talks about the person instead of to them.
+func (v *verdict) forAdmin() *verdict {
+	v.Whose = "the data"
+	for i, p := range v.Parts {
+		v.Parts[i].Title = strings.NewReplacer("your data", "the data", "from you", "from the person").Replace(p.Title)
+	}
+	return v
+}
+
+// table has all numbers of one part of the companies. Everybody can check
+// that they add up.
+type table struct {
+	Title string
+	Total int
+	Rows  []group
+}
+
+func tables(s *results.Summary, final bool) []table {
+	if s.US.Total == 0 {
+		return []table{{"", s.All.Total, groups(s.All, results.Groups, final)}}
+	}
+	return []table{
+		{"European and worldwide companies", s.Europe.Total, groups(s.Europe, results.Groups, final)},
+		{"US companies", s.US.Total, groups(s.US, results.Groups, final)},
+	}
+}
+
+func (s *Server) summary(ctx context.Context, run *store.Run) (*results.Summary, error) {
+	requests, err := s.Store.Requests(ctx, run.ID)
+	if err != nil {
+		return nil, err
+	}
+	if run.DryRun {
+		requests = results.Pretend(requests, s.Config.URL("example"))
+	}
+	return results.Summarize(requests), nil
+}
+
+// ---- status ----
+
 // meter is how far something is.
 type meter struct {
-	Label   string
-	Text    string
-	Done    int
-	Total   int
-	Percent float64
+	Label, Text string
+	Done, Total int
+	Percent     float64
 }
 
 func newMeter(label, text string, done, total int) *meter {
@@ -60,29 +125,32 @@ func newMeter(label, text string, done, total int) *meter {
 	return m
 }
 
+// milestone is one line of the way from the signature to the deletion.
+type milestone struct {
+	Title, Text string
+	Done, Now   bool
+	Meter       *meter
+}
+
 type statusView struct {
 	State     string
 	Headline  string
 	Text      string
-	Phases    []step
-	Meter     *meter
-	Expected  time.Time
-	Paused    time.Time
-	Numbers   []line
+	Position  int
+	Verdict   *verdict
+	Tables    []table
+	Test      bool
+	Real      bool // it can be started for real
+	Paused    bool
+	Way       []milestone
 	US        bool
 	CanChange bool
 	WhyTitle  string
 	WhyText   string
+	Reported  string
 	Removed   time.Time
+	Link      string
 	Mails     []store.Mail
-}
-
-func (s *Server) summary(ctx context.Context, run *store.Run) (*results.Summary, error) {
-	requests, err := s.Store.Requests(ctx, run.ID)
-	if err != nil {
-		return nil, err
-	}
-	return results.Summarize(requests), nil
 }
 
 func (s *Server) showStatus(w http.ResponseWriter, r *http.Request, run *store.Run) error {
@@ -94,116 +162,146 @@ func (s *Server) showStatus(w http.ResponseWriter, r *http.Request, run *store.R
 	if err != nil {
 		return err
 	}
-	v := statusView{State: string(run.State), US: run.US, CanChange: s.mayChooseUS(run)}
+	write, err := s.writer(r)
+	if err != nil {
+		return err
+	}
+	final := run.State == store.StateComplete
+	v := statusView{State: string(run.State), Headline: "Is my data gone?", US: run.US, CanChange: s.mayChooseUS(run), Reported: mail.ReportedNote, Link: s.personal(run)}
 	left := sum.Planned
-	at := 0
 	switch run.State {
 	case store.StateQueued:
-		pos, err := s.Store.QueuePosition(ctx, run.ID)
-		if err != nil {
+		if v.Position, err = s.Store.QueuePosition(ctx, run.ID); err != nil {
 			return err
 		}
-		v.Headline = "You are number " + number(pos) + " in the queue"
-		v.Text = "Expunge sends requests for " + mail.People(s.Config.MaxActive) + " at a time. It starts by itself when it's your turn, and you'll get an email then."
-		if pos <= 1 {
+		v.Headline = "You are in the queue"
+		if v.Position <= 1 {
 			v.Headline = "You are next"
 		}
-		always, american := s.count(run.Details.Country)
-		if left = always; run.US {
-			left += american
-		}
+		v.Text = "Expunge sends requests for " + mail.People(s.Config.MaxActive) + " at a time. It starts by itself when it's your turn, and you'll get an email then. You don't need to do anything."
+		left = s.counts[run.Details.Country].with(run.US)
 	case store.StateSending:
-		at = 1
-		total := sum.All.Total + sum.Planned
-		v.Headline = "Your requests are being sent"
-		v.Text = "Expunge sends them in small groups through the day, so that the emails don't look like spam. You don't need to do anything."
-		v.Meter = newMeter("Requests sent", number(sum.All.Total)+" of "+number(total), sum.All.Total, total)
-		if !s.Config.DryRun {
-			if v.Paused, _, err = worker.Paused(ctx, s.Store); err != nil {
+		v.Text = "Your requests are on their way. Come back whenever you like: this page is always up to date."
+		if !run.DryRun {
+			until, _, err := worker.Paused(ctx, s.Store)
+			if err != nil {
 				return err
 			}
+			v.Paused = !until.IsZero()
 		}
 	case store.StateWaiting:
-		at = 2
-		days := int(s.Config.ReplyWait / day)
-		today := min(days, int(s.now().Sub(run.SentAt)/day)+1)
-		v.Headline = "Waiting for answers"
-		v.Text = "All requests are sent. Expunge reads the answers every hour. If every company has given a final answer, your summary comes sooner."
-		v.Meter = newMeter("Waiting time", "Day "+number(today)+" of "+number(days), today, days)
+		v.Text = "All requests are sent. Now the companies have to answer. Expunge reads the answers every hour."
+	case store.StateComplete:
+		v.Text = "Your run is complete. These are your final results."
 	case store.StateCancelled:
 		v.Headline = "Your run is cancelled"
-		v.Text = "Nothing more is sent, and answers aren't read any more. " + sent(sum.All.Total)
+		v.Text = "Nothing more is sent, and answers aren't read any more. " + sent(sum.All.Total, run.DryRun)
+	}
+	// A test doesn't touch what was started for real.
+	v.Paused = v.Paused || run.State.Running() && s.Config.DryRun && !run.DryRun
+	if run.Over() {
 		v.Removed = run.FinishedAt.Add(s.Config.DeleteAfter)
+	} else {
+		v.WhyTitle, v.WhyText = write.Why(sum.All.Total + left)
 	}
 	if run.State != store.StateCancelled {
-		v.WhyTitle, v.WhyText = mail.Why(s.Config, sum.All.Total+left)
-		v.Expected = mail.Expected(s.Config, run, left, s.now())
-		v.Phases = dots([]string{"Queue", "Sending", "Waiting", "Summary"}, at)
+		v.Way = s.way(run, sum, write, left)
+		if sum.All.Total > 0 {
+			v.Verdict, v.Tables = judge(sum.All, final), tables(sum, final)
+		}
 	}
-	if sum.All.Total > 0 && run.State != store.StateCancelled {
-		v.Numbers = lines(sum.All, true)
-	}
-	if v.Mails, err = s.shown(ctx, run); err != nil {
-		return err
+	if run.DryRun {
+		v.Test, v.Real = true, !s.Config.DryRun
+		if v.Mails, err = s.Store.ShownMail(ctx, run.ID); err != nil {
+			return err
+		}
 	}
 	return s.render(w, r, http.StatusOK, "status", v.Headline, run, v)
 }
 
-func sent(n int) string {
-	switch n {
-	case 0:
+func sent(n int, dry bool) string {
+	switch {
+	case n == 0 || dry:
 		return "No company was contacted."
-	case 1:
+	case n == 1:
 		return "One company was contacted before that."
 	}
 	return number(n) + " companies were contacted before that."
 }
 
-// shown lists the emails of a dry run, which nobody gets.
-func (s *Server) shown(ctx context.Context, run *store.Run) ([]store.Mail, error) {
-	if !run.DryRun {
-		return nil, nil
+// way is where a run is and what comes next, with dates.
+func (s *Server) way(run *store.Run, sum *results.Summary, write mail.Writer, left int) []milestone {
+	days := int(s.Config.ReplyWait / day)
+	out := []milestone{{Title: "You signed", Text: mail.Date(run.SignedAt), Done: true}}
+
+	switch run.State {
+	case store.StateQueued:
+		out = append(out, milestone{Title: "Your place in the queue", Text: "It starts by itself.", Now: true},
+			milestone{Title: "Your requests go out", Text: "In small groups through the day, so that the emails don't look like spam."})
+	case store.StateSending:
+		total := sum.All.Total + sum.Planned
+		out = append(out, milestone{Title: "Your requests go out", Text: "The last one goes out around " + mail.Date(write.Sent(left)) + ".", Now: true,
+			Meter: newMeter("Requests sent", number(sum.All.Total)+" of "+number(total), sum.All.Total, total)})
+	default:
+		out = append(out, milestone{Title: "Your requests went out", Text: mail.Date(run.SentAt), Done: true})
 	}
-	return s.Store.ShownMail(ctx, run.ID)
+
+	switch run.State {
+	case store.StateWaiting:
+		today := min(days, int(s.now().Sub(run.SentAt)/day)+1)
+		out = append(out, milestone{Title: "The companies answer", Text: "They have one month, and some are late. If everybody has answered, it goes faster.", Now: true,
+			Meter: newMeter("Waiting time", "Day "+number(today)+" of "+number(days), today, days)})
+	case store.StateComplete:
+		out = append(out, milestone{Title: "The companies answered", Text: "Expunge waited up to " + number(days) + " days for them.", Done: true})
+	default:
+		out = append(out, milestone{Title: "The companies answer", Text: "They have one month. Expunge waits " + number(days) + " days, because some are late."})
+	}
+
+	if run.State == store.StateComplete {
+		out = append(out, milestone{Title: "Your summary", Text: mail.Date(run.FinishedAt), Done: true})
+	} else {
+		out = append(out, milestone{Title: "Your summary", Text: "Around " + mail.Date(write.Expected(run, left)) + ", by email and here."})
+	}
+	last := milestone{Title: "Expunge forgets you", Text: number(int(s.Config.DeleteAfter/day)) + " days after that, everything about you is deleted here."}
+	if run.State == store.StateComplete {
+		last.Text, last.Now = "On "+mail.Date(run.FinishedAt.Add(s.Config.DeleteAfter))+", everything about you is deleted here.", true
+	}
+	return append(out, last)
 }
 
-// region has the results of one part of the companies.
-type region struct {
-	Title string
-	Total int
-	Lines []line
-	Items []results.Item // all of them
-	Links bool
+// personal is somebody's personal link.
+func (s *Server) personal(run *store.Run) string {
+	if run.Link == "" {
+		return ""
+	}
+	return s.Config.URL("t/" + run.Link)
 }
 
-type resultView struct {
-	Total    int
-	Lines    []line
-	Regions  []region // Europe and the US apart, if there are US companies
-	Reported string
-	Removed  time.Time
-	Mails    []store.Mail
-}
-
-func (s *Server) showResult(w http.ResponseWriter, r *http.Request, run *store.Run) error {
-	if !s.here(w, r, run, s.place(run) == "/result") {
+// startReal turns a test run into the draft of a real one.
+func (s *Server) startReal(w http.ResponseWriter, r *http.Request, run *store.Run) error {
+	if !s.here(w, r, run, !s.Config.DryRun) {
 		return nil
 	}
-	sum, err := s.summary(r.Context(), run)
+	if err := s.Store.StartForReal(r.Context(), run.ID); err != nil {
+		return err
+	}
+	s.Wake()
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+	return nil
+}
+
+// showMail shows an email of a test run the way it would arrive.
+func (s *Server) showMail(w http.ResponseWriter, r *http.Request, run *store.Run) error {
+	mails, err := s.Store.ShownMail(r.Context(), run.ID)
 	if err != nil {
 		return err
 	}
-	v := resultView{Total: sum.All.Total, Lines: lines(sum.All, false), Reported: mail.ReportedNote, Removed: run.FinishedAt.Add(s.Config.DeleteAfter)}
-	if sum.US.Total > 0 || run.DryRun {
-		v.Regions = append(v.Regions, region{Title: "European and worldwide companies", Total: sum.Europe.Total, Lines: lines(sum.Europe, false), Items: sum.Europe.All()})
+	for _, m := range mails {
+		if strconv.FormatInt(m.ID, 10) == r.PathValue("id") {
+			return email(w, m.Message)
+		}
 	}
-	if sum.US.Total > 0 {
-		v.Regions = append(v.Regions, region{Title: "US companies", Total: sum.US.Total, Lines: lines(sum.US, false), Items: sum.US.All()})
-	}
-	if v.Mails, err = s.shown(r.Context(), run); err != nil {
-		return err
-	}
-	return s.render(w, r, http.StatusOK, "result", "Your results", run, v)
+	return s.message(w, r, http.StatusNotFound, "This email doesn't exist any more", "Maybe there is a newer one.")
 }
 
 // ---- my data ----
@@ -213,6 +311,8 @@ type fact struct{ Name, Value string }
 
 type dataView struct {
 	Facts     []fact
+	Masked    bool
+	Link      string
 	Contacted int
 	Running   bool
 	Removed   time.Time
@@ -220,23 +320,28 @@ type dataView struct {
 }
 
 func (s *Server) showData(w http.ResponseWriter, r *http.Request, run *store.Run) error {
+	if !s.here(w, r, run, run.ID != "") { // there is nothing yet
+		return nil
+	}
 	return s.renderData(w, r, run, http.StatusOK, "")
 }
 
 func (s *Server) renderData(w http.ResponseWriter, r *http.Request, run *store.Run, status int, problem string) error {
-	sum, err := s.summary(r.Context(), run)
+	p, err := s.Store.Progress(r.Context(), run.ID)
 	if err != nil {
 		return err
 	}
-	v := dataView{Contacted: sum.All.Total, Running: run.State.Running(), Error: problem, Facts: facts(run)}
-	if !run.FinishedAt.IsZero() {
+	v := dataView{Facts: facts(run), Masked: !run.SubmittedAt.IsZero(), Link: s.personal(run), Contacted: p.Done, Running: run.State.Running(), Error: problem}
+	if !run.SignedAt.IsZero() {
+		v.Facts = append(v.Facts, fact{"Authorization", "signed on " + mail.Date(run.SignedAt)})
+	}
+	if run.Over() {
 		v.Removed = run.FinishedAt.Add(s.Config.DeleteAfter)
 	}
 	return s.render(w, r, status, "data", "My data", run, v)
 }
 
-// facts lists what is stored about somebody, masked as soon as the form is
-// submitted.
+// facts lists what somebody entered, masked as soon as the form is closed.
 func facts(run *store.Run) []fact {
 	d := run.Details
 	if !run.SubmittedAt.IsZero() {
@@ -250,16 +355,13 @@ func facts(run *store.Run) []fact {
 	}
 	add("Name", d.FullName())
 	add("Previous names", strings.Join(d.PreviousNames, ", "))
-	add("Country", person.CountryName(d.Country))
 	add("Email address", d.Email)
 	add("Other email addresses", strings.Join(d.OtherEmails, ", "))
+	add("Country", person.CountryName(d.Country))
 	add("Phone", d.Phone)
 	add("Address", strings.Join(filled(d.Street, d.PostalCode, d.City, d.State), ", "))
 	add("Previous addresses", strings.Join(d.PreviousAddresses, "; "))
 	add("Date of birth", d.BirthDate)
-	if !run.SignedAt.IsZero() {
-		add("Authorization", "signed on "+mail.Date(run.SignedAt))
-	}
 	return out
 }
 
@@ -283,6 +385,9 @@ func (s *Server) cancel(w http.ResponseWriter, r *http.Request, run *store.Run) 
 }
 
 func (s *Server) delete(w http.ResponseWriter, r *http.Request, run *store.Run) error {
+	if !s.here(w, r, run, run.ID != "") {
+		return nil
+	}
 	if r.PostFormValue("sure") != "yes" {
 		return s.renderData(w, r, run, http.StatusUnprocessableEntity, "Please tick the box first. This can't be undone.")
 	}
@@ -290,19 +395,20 @@ func (s *Server) delete(w http.ResponseWriter, r *http.Request, run *store.Run) 
 		return err
 	}
 	s.Wake()
-	s.setCookie(w, "", -1)
+	s.setCookie(w, personCookie, "", 0)
 	http.Redirect(w, r, "/?m=deleted", http.StatusSeeOther)
 	return nil
 }
 
-// ---- privacy notice ----
+// ---- pages for everybody ----
 
 type privacyView struct {
-	Provider   string
-	OfferUS    bool
-	KeepDays   int
-	MemoryDays int
-	Reach      reach
+	Provider    string
+	OfferUS     bool
+	KeepDays    int
+	MemoryDays  int
+	SessionDays int
+	Reach       reach
 }
 
 func (s *Server) privacy(w http.ResponseWriter, r *http.Request) error {
@@ -310,9 +416,19 @@ func (s *Server) privacy(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		run = nil
 	}
-	v := privacyView{Provider: "Google (Gmail)", OfferUS: s.Config.OfferUS, KeepDays: int(s.Config.DeleteAfter / day), MemoryDays: int(store.ContactMemory / day), Reach: s.overall}
+	write, err := s.writer(r)
+	if err != nil {
+		return err
+	}
+	v := privacyView{Provider: "Google (Gmail)", OfferUS: s.Config.OfferUS, KeepDays: int(s.Config.DeleteAfter / day), MemoryDays: int(store.ContactMemory / day),
+		SessionDays: int(store.SessionLife / day), Reach: s.reach(write)}
 	if !strings.HasSuffix(s.Config.Mail.SMTPHost, ".gmail.com") {
 		v.Provider = "the email provider at " + s.Config.Mail.SMTPHost
 	}
 	return s.render(w, r, http.StatusOK, "privacy", "Privacy notice", run, v)
+}
+
+// example is where the links in example emails lead.
+func (s *Server) example(w http.ResponseWriter, r *http.Request) error {
+	return s.message(w, r, http.StatusOK, "This is only an example", "In a real email, this link leads to the right place. The person and the numbers are made up.")
 }

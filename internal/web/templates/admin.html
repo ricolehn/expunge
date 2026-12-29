@@ -1,0 +1,100 @@
+{{define "main"}}{{$contact := .Contact}}{{with .Data}}
+<h1>Dashboard</h1>
+{{with .Note}}<p class="note" role="status">{{.}}</p>{{end}}
+{{if .NewSecret}}
+<form class="note warn" method="post" action="/admin/seen">
+<p><strong>All personal links are new.</strong> EXPUNGE_SECRET has changed since the last start, so the old links don't work any more. Please send everybody their new one. You find it when you open a person below.</p>
+<button class="second">I've done that</button>
+</form>
+{{end}}
+{{if not .Paused.IsZero}}
+<form class="note warn" method="post" action="/admin/resume">
+<p><strong>Sending is paused until {{moment .Paused}}.</strong> The reason: {{.Why}}. It goes on by itself after that, and nothing gets lost.</p>
+<button class="second">Continue now</button>
+</form>
+{{end}}
+{{if .Standing}}<p class="note wrong"><strong>Test mode is on, so {{if eq .Standing 1}}one real run stands still{{else}}{{.Standing}} real runs stand still{{end}}.</strong> Nothing is sent and no answer is read, until you switch on real requests again.</p>{{end}}
+{{with .Trouble}}
+<section class="note wrong">
+<p><strong>This doesn't work at the moment.</strong> Expunge tries again every 10 minutes.</p>
+<ul>{{range .}}<li>{{text .}}</li>{{end}}</ul>
+</section>
+{{end}}
+<div class="columns">
+<div class="stack">
+{{if not .Live}}
+<section class="card">
+<p class="badge warn">Test mode</p>
+<h2>{{if .Ready}}Everything is ready for real requests{{else}}The way to real requests{{end}}</h2>
+<p>At the moment no company gets an email. You can invite people and try everything out.</p>
+<ol class="way">
+{{- range .Checks}}
+<li class="{{if .Done}}done{{else}}later{{end}}"><strong>{{.Title}}{{if .Done}}<span class="hidden"> (done)</span>{{end}}</strong>{{if .Done}}<p>Done</p>{{else}}<p>{{.Text}}</p>{{with .Setting}}<p><code>{{.}}</code></p>{{end}}{{if .Button}}<a class="button second" href="{{.Link}}">{{.Button}}</a>{{end}}{{end}}</li>
+{{- end}}
+<li class="{{if .Ready}}now{{else}}later{{end}}"><strong>Switch on real requests</strong><p>Change this setting from true to false:</p><p><code>EXPUNGE_DRY_RUN</code></p><p>On UNRAID, open Docker, click your Expunge container and then Edit. Change the value and click Apply. If you use an .env file, change it there and then click Edit and Apply too, because a restart alone doesn't read the file again.</p></li>
+</ol>
+</section>
+{{end}}
+<form class="card" method="post" action="/admin/invite">
+<h2>Invite someone</h2>
+<div class="field">
+<label for="name">Name</label>
+<p class="hint" id="name-hint">Only you see it. It helps you to tell people apart.</p>
+<input id="name" name="name" type="text" required maxlength="80" autocomplete="off" aria-describedby="name-hint">
+</div>
+<button>Create a link</button>
+</form>
+<section class="card">
+<h2>People</h2>
+<div data-live="20" class="people">
+{{- range .People}}
+<a href="/admin/people/{{.Token.ID}}">
+<span class="who"><strong>{{.Name}}</strong>{{if .Test}} <span class="badge warn">Test</span>{{end}}</span>
+<span class="state">{{.State}}</span>
+{{- with .Sum}}{{if .All.Total}}<span class="state"><strong>{{num (gone .)}}</strong> of {{num .All.Total}} say the data is gone</span>{{end}}{{end}}
+{{- with .Meter}}{{template "meter" .}}{{end}}
+</a>
+{{- else}}
+<p class="small">Nobody yet. Create a link above and send it to the first person.</p>
+{{- end}}
+</div>
+</section>
+</div>
+<div class="stack">
+<section class="card">
+{{if .Live}}<p class="badge">Real requests are on</p>{{end}}
+<h2>Sending</h2>
+{{template "meter" .Limit}}
+<p class="small">Requests go out for {{.Per}} at a time, everybody else waits in the queue.
+{{- if .Fixed}} The daily limit is fixed by EXPUNGE_DAILY_TOTAL. Remove that setting, and it starts low and rises by itself. That's safer for a new email account.
+{{- else if .RiseTo}} The daily limit protects the new email account. It rises to {{.RiseTo}} on {{date .Rise}}.
+{{- else if lt .PerDay 400}} The daily limit protects the new email account. It rises every week after the first real request, up to 400.
+{{- end}}</p>
+{{if .Live}}
+<dl class="facts">
+<div><dt>Answers last read</dt><dd>{{if .Read.IsZero}}not yet{{else}}{{moment .Read}}{{end}}</dd></div>
+<div><dt>Email test</dt><dd>{{if .Tested}}passed{{else}}<a href="/admin/emails">not done yet</a>{{end}}</dd></div>
+</dl>
+{{end}}
+</section>
+<section class="card">
+<h2>All finished runs</h2>
+{{if .Totals.Runs}}
+<table>
+<tr class="total"><th scope="row">Finished runs</th><td>{{num .Totals.Runs}}</td></tr>
+<tr><th scope="row">Brokers contacted</th><td>{{num .Totals.Contacted}}</td></tr>
+<tr><th scope="row">Deleted</th><td>{{num .Totals.Deleted}}</td></tr>
+<tr><th scope="row">No data about the person</th><td>{{num .Totals.NoData}}</td></tr>
+<tr><th scope="row">Rejected</th><td>{{num .Totals.Rejected}}</td></tr>
+<tr><th scope="row">No response</th><td>{{num .Totals.NoResponse}}</td></tr>
+<tr><th scope="row">Skipped, needed a manual step</th><td>{{num .Totals.Skipped}}</td></tr>
+<tr><th scope="row">Still open or unclear</th><td>{{num .Totals.Open}}</td></tr>
+<tr><th scope="row">Not delivered</th><td>{{num .Totals.NotDelivered}}</td></tr>
+</table>
+{{else}}
+<p class="small">No real run is finished yet. These numbers stay when a person's data is deleted, but without anything about them.</p>
+{{end}}
+</section>
+</div>
+</div>
+{{end}}{{end}}

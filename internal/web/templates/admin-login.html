@@ -1,0 +1,17 @@
+{{define "main"}}{{with .Data}}
+<h1>Log in as admin</h1>
+{{template "elsewhere" .Elsewhere}}
+{{with .Note}}<p class="note" role="status">{{.}}</p>{{end}}
+<form class="card" method="post" action="/admin/login">
+{{with .Error}}<p class="note wrong" role="alert">{{.}}</p>{{end}}
+<input class="hidden" type="text" name="username" value="admin" autocomplete="username" readonly tabindex="-1" aria-hidden="true">
+{{template "password" (field "password" "Your admin password" "" "" "current-password" "" true nil)}}
+<button>Log in</button>
+</form>
+<details class="quiet">
+<summary>I forgot my password</summary>
+<p>Run this on your server and choose a new one within 30 minutes. On UNRAID, open the terminal at the top right:</p>
+<pre class="mail">docker exec expunge expunge admin reset</pre>
+<p class="small">The first “expunge” is the name of your container. If yours has another name, use that one.</p>
+</details>
+{{end}}{{end}}

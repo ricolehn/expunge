@@ -167,6 +167,12 @@ func (s *Store) ReplaceToken(ctx context.Context, id string) (Token, error) {
 	return s.Token(ctx, id)
 }
 
+// RemoveToken forgets an invitation that nobody has used.
+func (s *Store) RemoveToken(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM tokens WHERE id = ? AND run_id IS NULL`, id)
+	return one(res, err, ErrState)
+}
+
 // Login starts a session for whoever has a personal link. It works again and
 // again, for as long as nobody revokes the link. Nothing else happens, because
 // messengers and virus scanners open links too.

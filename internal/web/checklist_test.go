@@ -197,12 +197,13 @@ func TestChecklist(t *testing.T) {
 	})
 	form := func(b *browser, first, last string) string {
 		email := strings.ToLower(first) + "@" + strings.ToLower(last) + ".private.example"
-		b.at("/details/name").press("Continue", map[string]string{"first_name": first, "last_name": last, "country": "DE"})
-		b.at("/details/contact").press("Continue", map[string]string{"email": email})
-		b.at("/details/address").press("Continue", map[string]string{"street": last + " Street 1"})
-		b.at("/details/check").press("Yes, send me the confirmation link", nil).at("/email")
+		b.at("/details").press("Continue", map[string]string{"first_name": first, "last_name": last, "country": "DE", "email": email, "street": last + " Street 1"}).at("/us")
 		return email
 	}
+	sign := func(b *browser, us, name string) {
+		b.at("/us").press("Continue", map[string]string{"us": us}).at("/sign").press("Sign", map[string]string{"agree": "yes", "name": name}).at("/email")
+	}
+	const confirm = "Yes, it's mine. Start now"
 	began := time.Now()
 	lap := func(what string) { t.Logf("%5.1f s  %s", time.Since(began).Seconds(), what) }
 	silent := func(when string) {
@@ -217,23 +218,24 @@ func TestChecklist(t *testing.T) {
 	alice := f.login("Alice")
 	silent("before the form was filled in")
 	aliceMail := form(alice.again(), "Alice", "Alberta")
+	silent("before the authorization was signed")
+	alice.again().press("Continue", map[string]string{"us": "yes"}).at("/sign")
+	silent("before the authorization was signed")
+	sign(alice.get("/us"), "yes", "Alice Alberta")
 	silent("before the address was confirmed")
-	alice.get(f.link(aliceMail)).shows("Is this your email address?")
+	late := f.link(aliceMail)
+	alice.get(late).shows("Is this your email address?")
 	silent("after the link was opened, but not confirmed")
-	alice.again().at("/email").get(f.link(aliceMail)).shows("This link doesn't work any more") // after two days
-	alice.get("/email").press("Send a new link", nil).at("/email")
-	alice.get(f.link(aliceMail)).press("Yes, it's mine", nil).at("/us")
-	silent("before the authorization was signed")
-	alice.again().at("/us").press("Continue", map[string]string{"us": "yes"}).at("/sign")
-	silent("before the authorization was signed")
+	alice.get(late).shows("This link doesn't work any more") // after two days
+	alice.again().at("/email").press("Send a new link", nil).at("/email")
+	lap("nothing was sent before the address was confirmed")
 
-	lap("nothing was sent before the signature")
 	// Bob and Carol are ready at the same moment.
 	bob, carol := f.login("Bob"), f.login("Carol")
 	bobMail, carolMail := form(bob, "Bob", "Bertram"), form(carol, "Carol", "Carlson")
-	bob.get(f.link(bobMail)).press("Yes, it's mine", nil).press("Continue", nil).at("/sign")
-	carol.get(f.link(carolMail)).press("Yes, it's mine", nil).press("Continue", nil).at("/sign")
-	aliceTag, bobTag, carolTag := tag(alice.again()), tag(bob), tag(carol)
+	sign(bob, "", "Bob Bertram")
+	sign(carol, "", "Carol Carlson")
+	aliceTag, bobTag, carolTag := tag(alice), tag(bob), tag(carol)
 
 	// How the companies answer, by their number.
 	company := func(i int) string { return fmt.Sprintf("privacy@eu%02d.example", i) }
@@ -253,16 +255,16 @@ func TestChecklist(t *testing.T) {
 		}
 	}
 
-	name := func(b *browser, n string) {
-		b.press("Sign and start", map[string]string{"agree": "yes", "name": n}).at("/status")
+	for _, x := range []struct {
+		b    *browser
+		mail string
+	}{{alice, aliceMail}, {bob, bobMail}, {carol, carolMail}} {
+		x.b.get(f.link(x.mail)).press(confirm, nil).at("/status")
 		f.step()
 	}
-	name(alice, "Alice Alberta")
-	name(bob, "Bob Bertram")
-	name(carol, "Carol Carlson")
-	alice.get("/status").shows("Your requests are being sent", "included")
-	bob.get("/status").shows("Your requests are being sent", "not included")
-	carol.get("/status").shows("You are next", "not included")
+	alice.get("/status").shows("Your requests are on their way", "US companies are included")
+	bob.get("/status").shows("Your requests are on their way", "US companies are not included")
+	carol.get("/status").shows("You are next", "US companies are not included")
 
 	// The program restarts again and again while it sends.
 	for n := 1; f.run(carolTag).State != store.StateWaiting; n++ {
@@ -276,8 +278,8 @@ func TestChecklist(t *testing.T) {
 	}
 	lap("everything is sent")
 	t.Run("No broker email can go out without a confirmed address and a signed authorization", func(t *testing.T) {
-		if len(f.sent) == 0 || f.sent[0].tag != aliceTag || f.sent[0].at.Before(f.run(aliceTag).SignedAt) || f.run(aliceTag).ConfirmedAt.IsZero() {
-			t.Errorf("the first email is %+v, signed at %v", f.sent[:1], f.run(aliceTag).SignedAt)
+		if len(f.sent) == 0 || f.sent[0].tag != aliceTag || f.run(aliceTag).SignedAt.IsZero() || f.sent[0].at.Before(f.run(aliceTag).ConfirmedAt) || f.run(aliceTag).ConfirmedAt.Before(f.run(aliceTag).SignedAt) {
+			t.Errorf("the first email is %+v, signed at %v and confirmed at %v", f.sent[:1], f.run(aliceTag).SignedAt, f.run(aliceTag).ConfirmedAt)
 		}
 	})
 	t.Run("A person never gets more than 200 broker emails in any 24 hours", func(t *testing.T) {
@@ -354,7 +356,7 @@ func TestChecklist(t *testing.T) {
 		if len(f.traces("Alberta")) == 0 || len(f.traces("Carlson")) == 0 {
 			t.Error("the others' data is gone too")
 		}
-		bob.again().at("/login").shows("This token doesn't work")
+		bob.again().at("/").shows("Expunge has forgotten you", "was deleted from Expunge on")
 
 		// a company answers too late
 		f.g.Reply(letter, testmail.Reply{From: company(5), Body: "Dear Bob Bertram, we have deleted your data.", Quote: true})
@@ -368,14 +370,18 @@ func TestChecklist(t *testing.T) {
 	f.mail()
 	lap("Alice's run is complete")
 	t.Run("The groups in the summary add up to the number contacted", func(t *testing.T) {
-		alice.again().at("/result").shows("Brokers contacted 14", "European and worldwide companies 10", "US companies 4")
+		alice.again().at("/status").shows("3 of 14 companies say your data is gone", "European and worldwide companies Brokers contacted 10", "US companies Brokers contacted 4")
 		want := map[string]string{"Deleted": "2", "No data about you": "1", "Rejected": "0", "No response": "9", "Skipped, needed a manual step": "1", "Still open or unclear": "0", "Not delivered": "1"}
 		sum := 0
-		for k, v := range alice.figures() {
-			n, _ := strconv.Atoi(v)
+		got := map[string]int{} // both tables together
+		for _, m := range figure.FindAllStringSubmatch(alice.page, -1) {
+			n, _ := strconv.Atoi(m[2])
+			got[m[1]] += n
 			sum += n
-			if want[k] != v {
-				t.Errorf("%s: %s, want %s", k, v, want[k])
+		}
+		for k, v := range want {
+			if strconv.Itoa(got[k]) != v {
+				t.Errorf("%s: %d, want %s", k, got[k], v)
 			}
 		}
 		if sum != 14 {

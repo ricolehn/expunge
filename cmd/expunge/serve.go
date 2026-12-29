@@ -50,8 +50,11 @@ func (p program) serve(ctx context.Context, c *config.Config) error {
 	case !strings.Contains(v, strings.TrimPrefix(brokers.Version(), "v")):
 		log.Warn("Expunge was tested with another version of Delistd", "installed", v, "tested", brokers.Version())
 	}
-	site, err := (&web.Server{Config: c, Store: s, Brokers: list, Log: log, Wake: w.Wake}).Handler()
+	site, err := (&web.Server{Config: c, Store: s, Brokers: list, Log: log, Version: version, Wake: w.Wake, TestMail: w.StartMailTest}).Handler()
 	if err != nil {
+		return err
+	}
+	if err := s.OpenSetup(ctx); err != nil {
 		return err
 	}
 	ln, err := net.Listen("tcp", c.Listen)
@@ -76,6 +79,12 @@ func (p program) serve(ctx context.Context, c *config.Config) error {
 		}
 	}()
 	log.Info("Expunge is running", "version", version, "address", ln.Addr().String(), "url", c.BaseURL.String(), "dry_run", c.DryRun)
+	switch exists, _, err := s.Admin(ctx); {
+	case err != nil:
+		return err
+	case !exists:
+		log.Warn("there is no admin password yet. Open the dashboard within 30 minutes and choose one", "dashboard", c.URL("admin"))
+	}
 
 	closed := make(chan struct{})
 	context.AfterFunc(ctx, func() {

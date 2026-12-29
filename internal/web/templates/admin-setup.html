@@ -1,0 +1,15 @@
+{{define "main"}}{{with .Data}}
+<div class="intro">
+<h1>Welcome to Expunge</h1>
+<p class="lead">Choose the password for your dashboard. You only need to do this once.</p>
+</div>
+{{template "elsewhere" .Elsewhere}}
+<form class="card" method="post" action="/admin/setup">
+{{with .Error}}<p class="note wrong" role="alert">{{.}}</p>{{end}}
+<input class="hidden" type="text" name="username" value="admin" autocomplete="username" readonly tabindex="-1" aria-hidden="true">
+{{template "password" (field "password" "New password" "" "" "new-password" "At least 10 characters. It isn't the password of your email account." true nil)}}
+{{template "password" (field "again" "The same password again" "" "" "new-password" "" true nil)}}
+<button>Save and open the dashboard</button>
+</form>
+<p class="small">For your safety, this page only works until {{moment .Until}}.</p>
+{{end}}{{end}}

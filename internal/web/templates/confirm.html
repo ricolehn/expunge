@@ -1,7 +1,9 @@
 {{define "main"}}{{with .Data}}
+<div class="intro">
 <h1>Is this your email address?</h1>
 <p class="lead"><strong>{{.Masked}}</strong></p>
+</div>
 <p>Somebody entered it on Expunge, a website that asks companies to delete personal data.</p>
-<form method="post" action="{{.Action}}"><button>Yes, it's mine</button></form>
+<form method="post" action="{{.Action}}"><button>Yes, it's mine. Start now</button></form>
 <p class="small">If you didn't do that, just close this page. Nothing will happen.</p>
 {{end}}{{end}}

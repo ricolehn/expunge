@@ -1,24 +1,31 @@
 {{define "main"}}{{with .Data}}
-<h1>Your authorization</h1>
-<p class="lead">{{if .Queued}}Your new choice about US companies changes your authorization. Until you sign it, the old one stays.{{else}}Expunge needs your permission to write to {{num .Companies}} companies in your name.{{end}} Please read this and sign.</p>
+<div class="intro">
+<h1>{{if .Again}}Your new authorization{{else}}Check and sign{{end}}</h1>
+<p class="lead">{{if .Again}}Your new choice about US companies changes your authorization. Until you sign it, the old one stays.{{else}}Expunge needs your permission to write to {{num .Companies}} companies in your name.{{end}}</p>
+</div>
+{{if not .Again}}
+<section class="card">
+<div class="head"><h2>Your details</h2>{{if .Editable}}<a href="/details">Change<span class="hidden"> your details</span></a>{{end}}</div>
+{{template "facts" .Facts}}
+</section>
+{{end}}
 <form class="card" method="post" action="/sign">
+<h2>Your authorization</h2>
 <div class="paper">
 {{range .Text}}<p>{{.}}</p>
 {{end}}</div>
 {{if .Offered}}<p class="small">US companies are {{if .US}}included{{else}}not included{{end}}. <a href="/us">Change this</a></p>{{end}}
 <input type="hidden" name="us" value="{{if .US}}yes{{else}}no{{end}}">
 {{template "signature" .Signature}}
-<div class="buttons">
-<button>{{if .Queued}}Sign and save{{else}}Sign and start{{end}}</button>
-{{if .Queued}}<a class="button second" href="/status">Keep the old one</a>{{end}}
-</div>
+<button>{{if .Again}}Sign and save{{else}}Sign{{end}}</button>
+{{if .Again}}<a class="button second" href="/">Keep the old one</a>{{end}}
 </form>
-<details>
-<summary><span>Read the letter the companies get</span></summary>
-<p>Your details are partly hidden here, but not in the real letter.</p>
+<details class="card">
+<summary>Read the letter the companies get</summary>
+<p class="small">Your details are partly hidden here, but not in the real letter.</p>
 <pre class="mail"><strong>{{.Subject}}</strong>
 {{.Letter}}</pre>
 </details>
 {{template "why" .}}
-{{if not .Queued}}{{template "start-over"}}{{end}}
+{{if not (or .Again .Editable)}}{{template "start-over"}}{{end}}
 {{end}}{{end}}

@@ -19,6 +19,11 @@ const (
 	metaReadAt   = "replies_at"
 )
 
+// LastRead says when the mailbox was last read.
+func LastRead(ctx context.Context, s *store.Store) (time.Time, error) {
+	return s.MetaTime(ctx, metaReadAt)
+}
+
 // replies files the new mail by person, lets Delistd read it, opens
 // confirmation links and ends the runs that are due.
 func (w *Worker) replies(ctx context.Context) (time.Time, error) {

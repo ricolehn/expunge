@@ -1,9 +1,11 @@
-// Package web serves the pages. All of them work without JavaScript, which
-// only keeps the numbers on the status page up to date.
+// Package web serves the pages: one way through for people, and a dashboard
+// for the admin. All of them work without JavaScript, which only keeps numbers
+// up to date and copies links.
 package web
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
@@ -16,25 +18,31 @@ import (
 	"path"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ricolehn/expunge/internal/brokers"
 	"github.com/ricolehn/expunge/internal/config"
 	"github.com/ricolehn/expunge/internal/mail"
+	"github.com/ricolehn/expunge/internal/results"
 	"github.com/ricolehn/expunge/internal/store"
+	"github.com/ricolehn/expunge/internal/worker"
 )
 
 // Server needs all of its exported fields.
 type Server struct {
-	Config  *config.Config
-	Store   *store.Store
-	Brokers *brokers.List
-	Log     *slog.Logger
-	Wake    func() // tells the worker that there may be something to do
+	Config   *config.Config
+	Store    *store.Store
+	Brokers  *brokers.List
+	Log      *slog.Logger
+	Version  string
+	Wake     func()                      // tells the worker that there may be something to do
+	TestMail func(context.Context) error // begins to send every kind of email to the admin
 
-	pages   map[string]*template.Template
-	assets  map[string]asset
-	overall reach // the settings and the list don't change while it runs
-	logins  limiter
+	pages  map[string]*template.Template
+	assets map[string]asset
+	counts map[string]count // companies by country; they don't change while it runs
+	logins limiter
+	admins limiter
 }
 
 //go:embed templates static
@@ -54,32 +62,58 @@ func (s *Server) Handler() (http.Handler, error) {
 	mux := http.NewServeMux()
 	open := func(pattern string, h handler) { mux.HandleFunc(pattern, s.serve(h)) }
 	person := func(pattern string, h personHandler) { mux.HandleFunc(pattern, s.serve(s.withRun(h))) }
+	admin := func(pattern string, h handler) { mux.HandleFunc(pattern, s.serve(s.withAdmin(h))) }
 
 	open("GET /{$}", s.home)
+	open("GET /t/{link}", s.enter)
 	open("POST /login", s.login)
 	open("POST /logout", s.logout)
 	open("GET /confirm/{secret}", s.showConfirm)
 	open("POST /confirm/{secret}", s.confirm)
 	open("GET /privacy", s.privacy)
+	open("GET /example", s.example)
 	open("GET /static/{file}", s.static)
 	open("GET /healthz", s.health)
 
-	person("GET /details/{step}", s.showDetails)
-	person("POST /details/{step}", s.saveDetails)
-	person("POST /submit", s.submit)
-	person("GET /email", s.showEmail)
-	person("POST /email/resend", s.resendEmail)
-	person("POST /email/change", s.changeEmail)
-	person("POST /start-over", s.startOver)
+	person("GET /details", s.showDetails)
+	person("POST /details", s.saveDetails)
 	person("GET /us", s.showUS)
 	person("POST /us", s.chooseUS)
 	person("GET /sign", s.showSign)
 	person("POST /sign", s.sign)
+	person("GET /email", s.showEmail)
+	person("POST /email/resend", s.resendEmail)
+	person("POST /email/change", s.changeEmail)
+	person("POST /start-over", s.startOver)
 	person("GET /status", s.showStatus)
-	person("GET /result", s.showResult)
+	person("GET /result", func(w http.ResponseWriter, r *http.Request, run *store.Run) error {
+		http.Redirect(w, r, s.place(run), http.StatusSeeOther) // where the results were in v0.1.0
+		return nil
+	})
+	person("POST /start-real", s.startReal)
+	person("GET /mail/{id}", s.showMail)
 	person("GET /data", s.showData)
 	person("POST /data/cancel", s.cancel)
 	person("POST /data/delete", s.delete)
+
+	open("GET /admin", s.admin)
+	open("POST /admin/setup", s.adminSetup)
+	open("POST /admin/login", s.adminLogin)
+	open("POST /admin/logout", s.adminLogout)
+	admin("GET /admin/password", s.showPassword)
+	admin("POST /admin/password", s.changePassword)
+	admin("POST /admin/invite", s.invite)
+	admin("GET /admin/people/{id}", s.showPerson)
+	admin("POST /admin/people/{id}/link", s.newLink)
+	admin("POST /admin/people/{id}/stop-link", s.stopLink)
+	admin("POST /admin/people/{id}/cancel", s.cancelPerson)
+	admin("POST /admin/people/{id}/delete", s.deletePerson)
+	admin("POST /admin/people/{id}/export", s.exportPerson)
+	admin("GET /admin/emails", s.showEmails)
+	admin("POST /admin/emails/test", s.testEmails)
+	admin("GET /admin/emails/{number}", s.previewEmail)
+	admin("POST /admin/resume", s.resume)
+	admin("POST /admin/seen", s.seenNewSecret)
 
 	open("/", func(w http.ResponseWriter, r *http.Request) error {
 		return s.message(w, r, http.StatusNotFound, "This page doesn't exist", "The address may be incomplete, or the page has moved.")
@@ -98,8 +132,8 @@ func (s *Server) Handler() (http.Handler, error) {
 
 func (s *Server) load() error {
 	s.assets, s.pages = map[string]asset{}, map[string]*template.Template{}
-	s.overall = s.reach()
-	types := map[string]string{".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml"}
+	s.countAll()
+	types := map[string]string{".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png"}
 	static, err := fs.ReadDir(files, "static")
 	if err != nil {
 		return err
@@ -116,10 +150,13 @@ func (s *Server) load() error {
 	base, err := template.New("").Funcs(template.FuncMap{
 		"asset":  func(name string) string { return "/static/" + name + "?v=" + s.assets[name].version },
 		"date":   mail.Date,
+		"moment": func(t time.Time) string { return t.UTC().Format("2 January 2006, 15:04") + " UTC" },
 		"field":  newField,
 		"lines":  func(l []string) string { return strings.Join(l, "\n") },
-		"linked": s.linked,
 		"num":    number,
+		"text":   sentence,
+		"next":   func(i int) int { return i + 1 },
+		"gone":   func(s *results.Summary) int { return s.All.Count(results.Gone) },
 	}).ParseFS(files, "templates/layout.html", "templates/parts.html")
 	if err != nil {
 		return err
@@ -141,6 +178,15 @@ func (s *Server) load() error {
 	return nil
 }
 
+// sentence makes one out of the text of an error.
+func sentence(s string) string {
+	first, n := utf8.DecodeRuneInString(s)
+	if s = strings.ToUpper(string(first)) + s[n:]; !strings.HasSuffix(s, ".") && !strings.HasSuffix(s, "?") && !strings.HasSuffix(s, "!") {
+		s += "."
+	}
+	return s
+}
+
 // number writes 1234 as 1,234.
 func number(n int) string {
 	out := fmt.Sprint(n)
@@ -148,28 +194,6 @@ func number(n int) string {
 		out = out[:i] + "," + out[i:]
 	}
 	return out
-}
-
-// linked shows the text of an email with working links to this site. All
-// other addresses stay plain text.
-func (s *Server) linked(text string) template.HTML {
-	var out strings.Builder
-	own := strings.TrimSuffix(s.Config.URL(""), "/") + "/"
-	for i, part := range strings.Split(text, own) {
-		if i > 0 {
-			n := strings.IndexFunc(part, func(r rune) bool {
-				return !strings.ContainsRune("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567/abcdefghijklmnopqrstuvwxyz", r)
-			})
-			if n < 0 {
-				n = len(part)
-			}
-			url := template.HTMLEscapeString(own + part[:n])
-			out.WriteString(`<a href="` + url + `">` + url + `</a>`)
-			part = part[n:]
-		}
-		out.WriteString(template.HTMLEscapeString(part))
-	}
-	return template.HTML(out.String()) //nolint:gosec // escaped piece by piece
 }
 
 func (s *Server) headers(next http.Handler) http.Handler {
@@ -206,8 +230,12 @@ func (s *Server) serve(h handler) http.HandlerFunc {
 		}
 		// Something else happened first, in another tab or in the worker. The
 		// start page knows where to go on.
-		if errors.Is(err, store.ErrState) {
-			http.Redirect(w, r, "/", http.StatusSeeOther)
+		if errors.Is(err, store.ErrState) || r.Method == http.MethodPost && errors.Is(err, store.ErrNotFound) {
+			to := "/"
+			if strings.HasPrefix(r.URL.Path, "/admin") {
+				to = "/admin"
+			}
+			http.Redirect(w, r, to, http.StatusSeeOther)
 			return
 		}
 		s.Log.Error("a page failed", "page", r.Pattern, "error", err)
@@ -217,24 +245,39 @@ func (s *Server) serve(h handler) http.HandlerFunc {
 	}
 }
 
-func (s *Server) cookieName() string {
+// The two cookies: one for people, one for the admin.
+const (
+	personCookie = "expunge"
+	adminCookie  = "expunge-admin"
+)
+
+func (s *Server) cookieName(name string) string {
 	if s.Config.Secure() {
-		return "__Host-expunge"
+		return "__Host-" + name
 	}
-	return "expunge"
+	return name
 }
 
-func (s *Server) setCookie(w http.ResponseWriter, value string, maxAge int) {
-	http.SetCookie(w, &http.Cookie{Name: s.cookieName(), Value: value, Path: "/", MaxAge: maxAge, Secure: s.Config.Secure(), HttpOnly: true, SameSite: http.SameSiteLaxMode})
+// setCookie stores a session in the browser, or removes it if life is 0.
+func (s *Server) setCookie(w http.ResponseWriter, name, value string, life time.Duration) {
+	age := int(life.Seconds())
+	if age == 0 {
+		age = -1
+	}
+	http.SetCookie(w, &http.Cookie{Name: s.cookieName(name), Value: value, Path: "/", MaxAge: age, Secure: s.Config.Secure(), HttpOnly: true, SameSite: http.SameSiteLaxMode})
+}
+
+func (s *Server) cookie(r *http.Request, name string) string {
+	c, err := r.Cookie(s.cookieName(name))
+	if err != nil {
+		return ""
+	}
+	return c.Value
 }
 
 // run returns the run of whoever is logged in, or store.ErrNotFound.
 func (s *Server) run(r *http.Request) (*store.Run, error) {
-	c, err := r.Cookie(s.cookieName())
-	if err != nil {
-		return nil, store.ErrNotFound
-	}
-	return s.Store.Session(r.Context(), c.Value)
+	return s.Store.Session(r.Context(), s.cookie(r, personCookie))
 }
 
 func (s *Server) withRun(h personHandler) handler {
@@ -247,29 +290,54 @@ func (s *Server) withRun(h personHandler) handler {
 		if err != nil {
 			return err
 		}
+		if gone(run) {
+			http.Redirect(w, r, "/", http.StatusSeeOther)
+			return nil
+		}
 		return h(w, r, run)
 	}
+}
+
+// writer has the texts that pages and emails share.
+func (s *Server) writer(r *http.Request) (mail.Writer, error) {
+	return worker.Writer(r.Context(), s.Config, s.Store)
 }
 
 // page is what every template gets; the page's own values are in Data.
 type page struct {
 	Title    string
+	Name     string // of the template
 	Run      *store.Run
-	Dry      bool
+	Boss     bool   // the admin is logged in, and this is their part of the site
+	Dry      string // the notice on every page of a test run
+	Version  string
 	Operator string
-	Admin    string
+	Contact  string // the admin's address
 	Steps    []step
 	Data     any
 }
 
-func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name, title string, run *store.Run, data any) error {
-	p := page{Title: title, Run: run, Dry: s.Config.DryRun, Operator: s.operator(), Admin: s.Config.AdminEmail, Data: data}
-	if run != nil {
-		p.Dry = run.DryRun
-		p.Steps = s.steps(run, name)
+func (s *Server) render(w http.ResponseWriter, _ *http.Request, status int, name, title string, run *store.Run, data any) error {
+	p := page{Title: title, Name: name, Data: data}
+	dry := s.Config.DryRun
+	if run != nil && !gone(run) {
+		p.Run, p.Steps = run, s.steps(run, name)
+		if !run.SignedAt.IsZero() { // until then, the settings decide
+			dry = run.DryRun
+		}
 	}
+	if v, ok := data.(statusView); ok && dry && v.Verdict != nil {
+		p.Dry = mail.TestNote
+	} else if dry {
+		p.Dry = "This is a test run. No emails are sent, neither to companies nor to you."
+	}
+	return s.execute(w, status, p)
+}
+
+func (s *Server) execute(w http.ResponseWriter, status int, p page) error {
+	p.Operator, p.Contact, p.Version = s.operator(), s.Config.AdminEmail, s.Version
 	var out bytes.Buffer
-	if err := s.pages[name].ExecuteTemplate(&out, "layout", p); err != nil {
+	if err := s.pages[p.Name].ExecuteTemplate(&out, "layout", p); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -285,13 +353,31 @@ func (s *Server) operator() string {
 	return "the person who invited you"
 }
 
+type messageView struct {
+	Text         []string
+	Back, Button string
+}
+
 // message shows a page with a heading and a few sentences.
 func (s *Server) message(w http.ResponseWriter, r *http.Request, status int, title string, text ...string) error {
+	v := messageView{Text: text, Back: "/", Button: "Open Expunge"}
+	if strings.HasPrefix(r.URL.Path, "/admin") {
+		v.Back, v.Button = "/admin", "Open the dashboard"
+	}
 	run, err := s.run(r)
 	if err != nil {
 		run = nil
 	}
-	return s.render(w, r, status, "message", title, run, text)
+	return s.render(w, r, status, "message", title, run, v)
+}
+
+// email shows an email the way a mail program does. It has its own styles, so
+// it is the only kind of page that may use them, and nothing else.
+func email(w http.ResponseWriter, m store.Message) error {
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'")
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = w.Write([]byte(m.HTML))
+	return nil
 }
 
 func (s *Server) static(w http.ResponseWriter, r *http.Request) error {

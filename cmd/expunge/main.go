@@ -27,10 +27,12 @@ const usage = `Usage: expunge <command>
   status                        show the runs, the queue and the limits
   resume                        end a pause in sending early
 
-  token create --label "Alice"  make an access token. It is only shown once
-  token list                    show all tokens, but not the secret part
-  token revoke <token id>       make a token stop working. A run goes on
-  token replace <token id>      make a new token for the same person
+  admin reset                   choose a new password for the dashboard
+
+  token create --label "Alice"  make a personal link for somebody
+  token list                    show everybody with their link
+  token revoke <token id>       make a link stop working. A run goes on
+  token replace <token id>      make a new link for the same person
 
   run export <run id>           print everything stored about a person as JSON
   run cancel <run id>           stop sending requests and reading answers
@@ -66,7 +68,7 @@ func (p program) run(ctx context.Context, args []string) error {
 	if len(args) > 0 {
 		name, rest = args[0], args[1:]
 	}
-	if (name == "token" || name == "run") && len(rest) > 0 {
+	if (name == "token" || name == "run" || name == "admin") && len(rest) > 0 {
 		name, rest = name+" "+rest[0], rest[1:]
 	}
 	switch name {
@@ -79,7 +81,7 @@ func (p program) run(ctx context.Context, args []string) error {
 	}
 
 	commands := map[string]command{
-		"status": p.status, "resume": p.resume,
+		"status": p.status, "resume": p.resume, "admin reset": p.adminReset,
 		"token create": p.tokenCreate, "token list": p.tokenList, "token revoke": p.tokenRevoke, "token replace": p.tokenReplace,
 		"run export": p.runExport, "run cancel": p.runCancel, "run delete": p.runDelete,
 	}
@@ -89,7 +91,7 @@ func (p program) run(ctx context.Context, args []string) error {
 	}
 	c, err := config.Load(p.env)
 	if err != nil {
-		return fmt.Errorf("some settings are missing or wrong. They belong in the .env file:\n%w", err)
+		return fmt.Errorf("some settings are missing or wrong. They belong in the .env file or in the settings of the container:\n%w", err)
 	}
 	switch name {
 	case "serve":

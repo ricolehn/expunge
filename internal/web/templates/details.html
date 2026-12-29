@@ -1,18 +1,15 @@
 {{define "main"}}{{with .Data}}
-<div class="split">
-<div>
-<p class="eyebrow">Part {{.Number}} of {{.Of}}</p>
-<h1>{{if eq .Step "name"}}Who are you?{{else if eq .Step "contact"}}How do companies know you?{{else}}Where do you live?{{end}}</h1>
-{{if eq .Step "name"}}<p class="lead">Companies need your details to find you in their lists. Only your name, email address and country are required.</p>
-{{else if eq .Step "contact"}}<p class="lead">Most companies search by email address or phone number.</p>
-{{else}}<p class="lead">Everything here is optional. It helps companies to find you and to tell you apart from others with the same name.</p>{{end}}
-<p class="note important"><strong>Every company we contact gets all the details you enter</strong>, also the ones that have nothing about you. Leave out what you don't want to share.</p>
+<div class="intro">
+<h1>Your details</h1>
+<p class="lead">Companies need them to find you in their lists. Fill in four fields, and you are almost done.</p>
+</div>
 {{if .Bad}}<p class="note wrong" role="alert">Please check the marked fields.</p>{{end}}
-<form class="card" method="post" action="/details/{{.Step}}{{.Query}}">
-{{if eq .Step "name"}}
-{{template "field" (field "first_name" "First name" "text" .D.FirstName "given-name" "Companies look for you under this name." true .Bad)}}
+<form class="card" method="post" action="/details">
+<div class="pair">
+{{template "field" (field "first_name" "First name" "text" .D.FirstName "given-name" "" true .Bad)}}
 {{template "field" (field "last_name" "Last name" "text" .D.LastName "family-name" "" true .Bad)}}
-{{template "field" (field "previous_names" "Previous or other names" "lines" (lines .D.PreviousNames) "" "For example your birth name. Old lists often still use it. One name per line, first and last name." false .Bad)}}
+</div>
+{{template "field" (field "email" "Email address" "email" .D.Email "email" "Companies find you by it, and you get your results there." true .Bad)}}
 <div class="field{{if index .Bad "country"}} bad{{end}}">
 <label for="country">Country</label>
 <p class="hint" id="country-hint">Decides which companies are contacted and which law the request cites.</p>
@@ -25,11 +22,12 @@
 {{- end}}
 </select>
 </div>
-{{else if eq .Step "contact"}}
-{{template "field" (field "email" "Email address" "email" .D.Email "email" "Companies find you by it. You also get a link to confirm it, and your summary at the end." true .Bad)}}
+<details class="more"{{if .More}} open{{end}}>
+<summary><span>Add more details <span class="optional">optional</span></span></summary>
+<p class="small">They help companies to find you and to tell you apart from others.</p>
 {{template "field" (field "other_emails" "Other email addresses" "lines" (lines .D.OtherEmails) "" "Old addresses are especially useful, because old lists still have them. One per line." false .Bad)}}
 {{template "field" (field "phone" "Phone number" "tel" .D.Phone "tel" "Phone books and marketing companies sort people by number. Expunge never calls you." false .Bad)}}
-{{else}}
+{{template "field" (field "previous_names" "Previous or other names" "lines" (lines .D.PreviousNames) "" "For example your birth name. One name per line, first and last name." false .Bad)}}
 {{template "field" (field "street" "Street and number" "text" .D.Street "street-address" "Address dealers find people by name and address." false .Bad)}}
 <div class="pair">
 {{template "field" (field "postal_code" "Postal code" "text" .D.PostalCode "postal-code" "" false .Bad)}}
@@ -38,26 +36,18 @@
 {{template "field" (field "state" "State or province" "text" .D.State "address-level1" "" false .Bad)}}
 {{template "field" (field "previous_addresses" "Previous addresses" "lines" (lines .D.PreviousAddresses) "" "Old lists often still have them. One address per line." false .Bad)}}
 {{template "field" (field "birth_date" "Date of birth" "date" .D.BirthDate "bday" "Only useful if your name is common. Many companies don't need it." false .Bad)}}
-{{end}}
-<div class="buttons">
+</details>
+<p class="note warn"><strong>Every company we contact gets all the details you enter</strong>, also the ones that have nothing about you. Leave out what you don't want to share.</p>
 <button>Continue</button>
-{{with .Back}}<a class="button second" href="{{.}}">Back</a>{{end}}
-</div>
 </form>
-<p class="small">Expunge never asks for ID documents, ID numbers or passwords.</p>
-</div>
-<aside>
-<section>
+<p class="small center">Expunge never asks for ID documents, ID numbers or passwords.</p>
+<section class="card">
 <h2>What happens next</h2>
-<ol class="plan">
-<li>You enter your details.</li>
-<li>You confirm your email address.</li>
-<li>You read and sign an authorization.</li>
-<li>Expunge writes to {{.Reach.Always}} companies in your name and reads their answers.</li>
-<li>You get an email with the results.</li>
+<ol class="way">
+<li><strong>You sign</strong><p>So that Expunge may write to {{.Reach.Always}} companies in your name.</p></li>
+<li><strong>You confirm your email address</strong><p>With one tap on a link. Nothing is sent to any company before that.</p></li>
+<li><strong>Everything else happens by itself</strong><p>Your own page always shows who deleted your data. At the end you get an email with the results.</p></li>
 </ol>
 </section>
 {{template "why" .}}
-</aside>
-</div>
 {{end}}{{end}}

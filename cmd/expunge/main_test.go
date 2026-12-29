@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	path2 "path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -77,11 +78,12 @@ func shows(t *testing.T, out string, want ...string) {
 
 func TestUsage(t *testing.T) {
 	env := settings(t)
-	shows(t, must(t, env, "help"), `token create --label "Alice"`, "run delete <run id>")
+	shows(t, must(t, env, "help"), `token create --label "Alice"`, "run delete <run id>", "admin reset")
 	shows(t, must(t, env, "version"), "^expunge dev, with the companies of Delistd v")
 	refused(t, env, `there is no command "nonsense"`, "nonsense")
 	refused(t, env, `there is no command "token nonsense"`, "token", "nonsense")
 	refused(t, env, `there is no command "token"`, "token")
+	refused(t, env, `there is no command "admin"`, "admin")
 	refused(t, env, `token create --label "Alice"`, "token", "create")
 	refused(t, env, `token create --label "Alice"`, "token", "create", "--label", " ")
 	refused(t, env, `token create --label "Alice"`, "token", "create", "Alice")
@@ -93,7 +95,7 @@ func TestUsage(t *testing.T) {
 }
 
 // fill brings a run up to the queue, as the website does.
-func fill(t *testing.T, s *store.Store, token string) *store.Run {
+func fill(t *testing.T, s *store.Store, link string) *store.Run {
 	t.Helper()
 	ok := func(err error) {
 		t.Helper()
@@ -102,44 +104,46 @@ func fill(t *testing.T, s *store.Store, token string) *store.Run {
 		}
 	}
 	ctx := t.Context()
-	session, err := s.Login(ctx, token, true)
+	session, err := s.Login(ctx, link)
 	ok(err)
 	r, err := s.Session(ctx, session)
 	ok(err)
-	ok(s.SaveDetails(ctx, r.ID, person.Details{FirstName: "Zoë", LastName: "Test-Surname", Country: "DE", Email: "zoe@private.example", Phone: "+49 30 1234567"}))
+	ok(s.SaveDetails(ctx, r.Token, person.Details{FirstName: "Zoë", LastName: "Test-Surname", Country: "DE", Email: "zoe@private.example", Phone: "+49 30 1234567"}, true))
+	r, err = s.Session(ctx, session)
+	ok(err)
 	var secret string
-	ok(s.Submit(ctx, r.ID, func(_ *store.Run, x string) store.Message {
+	ok(s.Sign(ctx, r.ID, "Zoë Test-Surname", "I authorize.", false, true, func(_ *store.Run, x string) store.Message {
 		secret = x
 		return store.Message{Subject: "x", Text: "x", HTML: "x"}
 	}))
-	_, err = s.ConfirmEmail(ctx, secret)
-	ok(err)
-	ok(s.Sign(ctx, r.ID, "Zoë Test-Surname", "I authorize.", false))
-	r, err = s.Run(ctx, r.ID)
+	r, err = s.ConfirmEmail(ctx, secret)
 	ok(err)
 	return r
 }
+
+// personal finds a personal link and the ID in the output of a command.
+var (
+	personalLink = regexp.MustCompile(`https?://\S+/t/([A-Z2-7]+)`)
+	personalID   = regexp.MustCompile(`ID for other commands is (\w+)\.`)
+)
 
 func TestCommands(t *testing.T) {
 	env := settings(t)
 	shows(t, must(t, env, "status"), "dry run, nothing is sent", "Sending: +not paused", "0 of 50", "There are no runs")
 
 	out := must(t, env, "token", "create", "--label", "Zoë")
-	shows(t, out, `Token for Zoë: ([A-Z2-7]{5}-){4}[A-Z2-7]{6}`, "https://expunge.example.com/", "only time the token is shown", "It works until")
-	secret := regexp.MustCompile(`([A-Z2-7]{5}-){4}[A-Z2-7]{6}`).FindString(out)
-	id := regexp.MustCompile(`ID for other commands is (\w+)\.`).FindStringSubmatch(out)[1]
-	other := regexp.MustCompile(`commands is (\w+)\.`).FindStringSubmatch(must(t, env, "token", "create", "-label=Yan"))[1]
-	list := must(t, env, "token", "list")
-	if shows(t, list, id+` +Zoë +new`, other+` +Yan +new`); strings.Contains(list, secret) || strings.Contains(list, secret[:5]) {
-		t.Error("the list shows the token")
-	}
+	shows(t, out, "The personal link for Zoë:", `https://expunge\.example\.com/t/[A-Z2-7]{26}\n`, "It always works", "private channel")
+	link := personalLink.FindStringSubmatch(out)[1]
+	id := personalID.FindStringSubmatch(out)[1]
+	other := personalID.FindStringSubmatch(must(t, env, "token", "create", "-label=Yan"))[1]
+	shows(t, must(t, env, "token", "list"), id+` +Zoë +new +\S+ +- +- +https://expunge\.example\.com/t/`+link, other+` +Yan +new`)
 
 	s, err := store.Open(filepath.Join(env["EXPUNGE_DATA_DIR"], "expunge.db"), []byte(env["EXPUNGE_SECRET"]))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = s.Close() }()
-	r := fill(t, s, secret)
+	r := fill(t, s, link)
 	if _, err := s.Promote(t.Context(), 2, true, func(*store.Run) []brokers.Broker {
 		return []brokers.Broker{{ID: "one", Name: "One & Sons", Email: "a@one.example", Website: "https://one.example", Region: "eu"}, {ID: "two", Name: "Two", Email: "a@two.example", Region: "eu"}}
 	}, func(*store.Run, string) store.Message { return store.Message{Subject: "x", Text: "x", HTML: "x"} }); err != nil {
@@ -149,11 +153,11 @@ func TestCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	shows(t, must(t, env, "status"), r.ID+` +Zoë +sending \(dry run\) +1 of 2 +\d{4}-\d\d-\d\d +-`)
-	shows(t, must(t, env, "token", "list"), id+` +Zoë +used +\S+ +- +`+r.ID+` +sending`)
+	shows(t, must(t, env, "token", "list"), id+` +Zoë +used +\S+ +`+r.ID+` +sending +https`)
 
 	// a copy of the data for the person
 	var copied struct {
-		Token         string         `json:"token_label"`
+		Label         string         `json:"link_label"`
 		Details       person.Details `json:"details"`
 		Authorization struct {
 			Text string `json:"text"`
@@ -166,29 +170,32 @@ func TestCommands(t *testing.T) {
 	if err := json.Unmarshal([]byte(doc), &copied); err != nil {
 		t.Fatal(err)
 	}
-	if copied.Token != "Zoë" || copied.Details.LastName != "Test-Surname" || copied.Details.Phone != "+49 30 1234567" || copied.Authorization.Name != "Zoë Test-Surname" || copied.Authorization.Text != "I authorize." ||
-		len(copied.Requests) != 2 || copied.Requests[0].Company != "One & Sons" || copied.Requests[0].Result != "No response" || copied.Requests[1].Result != "Not contacted yet" || !strings.Contains(copied.Emails, "Expunge/"+r.Tag) {
+	if copied.Label != "Zoë" || copied.Details.LastName != "Test-Surname" || copied.Details.Phone != "+49 30 1234567" || copied.Authorization.Name != "Zoë Test-Surname" || copied.Authorization.Text != "I authorize." ||
+		len(copied.Requests) != 2 || copied.Requests[0].Company != "One & Sons" || !strings.Contains(copied.Requests[0].Result, "test run") || !strings.Contains(copied.Requests[1].Result, "test run") || !strings.Contains(copied.Emails, "Expunge/"+r.Tag) {
 		t.Errorf("copy: %s", doc)
 	}
 
-	// somebody lost their token
+	// a link got into the wrong hands
 	out = must(t, env, "token", "replace", id)
-	fresh := regexp.MustCompile(`([A-Z2-7]{5}-){4}[A-Z2-7]{6}`).FindString(out)
-	if shows(t, out, "The old token has stopped working", "Token for Zoë"); fresh == secret || strings.Contains(out, "It works until") {
+	fresh := personalLink.FindStringSubmatch(out)[1]
+	if shows(t, out, "The old link has stopped working", "The personal link for Zoë"); fresh == link {
 		t.Errorf("replaced with:\n%s", out)
 	}
-	if _, err := s.Login(t.Context(), secret, true); err == nil {
-		t.Error("the old token still works")
+	if _, err := s.Login(t.Context(), link); err == nil {
+		t.Error("the old link still works")
 	}
-	session, err := s.Login(t.Context(), fresh, true)
+	session, err := s.Login(t.Context(), fresh)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if again, err := s.Session(t.Context(), session); err != nil || again.ID != r.ID {
-		t.Errorf("the new token leads to %v, %v", again, err)
+		t.Errorf("the new link leads to %v, %v", again, err)
 	}
 
-	shows(t, must(t, env, "token", "revoke", id), "Nobody can log in", "The run goes on. To stop it: expunge run cancel "+r.ID)
+	shows(t, must(t, env, "token", "revoke", id), "This link doesn't work any more", "The run goes on. To stop it: expunge run cancel "+r.ID)
+	if list := must(t, env, "token", "list"); strings.Contains(list, fresh) {
+		t.Errorf("a link that doesn't work is in the list:\n%s", list)
+	}
 	if out := must(t, env, "token", "revoke", other); strings.Contains(out, "run") {
 		t.Errorf("there is no run: %s", out)
 	}
@@ -322,35 +329,65 @@ func TestProgram(t *testing.T) {
 	}
 	p.g.RefuseLogin(false)
 
-	token := regexp.MustCompile(`([A-Z2-7]{5}-){4}[A-Z2-7]{6}`).FindString(must(t, env, "token", "create", "--label", "Zoë"))
-	jar, _ := cookiejar.New(nil)
-	client := &http.Client{Jar: jar}
-	post := func(path string, form url.Values, lands string) {
+	// the admin chooses a password in the dashboard, tests the emails and
+	// makes a personal link
+	send := func(client *http.Client, path string, form url.Values, lands string) string {
 		t.Helper()
-		res, err := client.PostForm(p.url+path, form)
+		ask := func() (*http.Response, error) { return client.PostForm(p.url+path, form) }
+		if form == nil {
+			ask = func() (*http.Response, error) { return client.Get(p.url + path) }
+		}
+		res, err := ask()
 		if err != nil {
 			t.Fatal(err)
 		}
-		_ = res.Body.Close()
-		if res.Request.URL.Path != lands || res.StatusCode != http.StatusOK {
+		defer func() { _ = res.Body.Close() }()
+		page, err := io.ReadAll(res.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ok, _ := path2.Match(lands, res.Request.URL.Path); !ok || res.StatusCode != http.StatusOK {
 			t.Fatalf("%s leads to %s (%s), want %s", path, res.Request.URL.Path, res.Status, lands)
 		}
+		return string(page)
 	}
-	post("/login", url.Values{"token": {token}}, "/details/name")
-	post("/details/name", url.Values{"first_name": {"Zoë"}, "last_name": {"Test-Surname"}, "country": {"DE"}}, "/details/contact")
-	post("/details/contact", url.Values{"email": {"zoe@private.example"}}, "/details/address")
-	post("/details/address", nil, "/details/check")
-	post("/submit", nil, "/email")
-	p.wait("the confirmation email", func() bool { return len(p.g.To("zoe@private.example")) == 1 })
-	link := regexp.MustCompile(regexp.QuoteMeta(p.url) + `(/confirm/[A-Z2-7]+)`).FindStringSubmatch(p.g.To("zoe@private.example")[0].Text)
+	browser := func() *http.Client { jar, _ := cookiejar.New(nil); return &http.Client{Jar: jar} }
+	shows(t, p.logged(), "there is no admin password yet.*"+regexp.QuoteMeta(p.url)+"/admin")
+	boss := browser()
+	const password = "a long password"
+	send(boss, "/admin/setup", url.Values{"password": {password}, "again": {password}}, "/admin")
+	send(boss, "/admin/emails/test", url.Values{}, "/admin/emails")
+	p.wait("the test emails", func() bool {
+		return strings.Contains(send(boss, "/admin/emails", nil, "/admin/emails"), "Everything works")
+	})
+	examples := 0
+	for _, e := range p.g.To("admin@operator.example") {
+		if strings.HasPrefix(e.Subject, "Example ") {
+			examples++
+		}
+	}
+	before := len(p.g.Emails())
+	if examples != 6 || before != examples+1 { // and one about the new password
+		t.Errorf("%d test emails to the admin and %d emails in total", examples, before)
+	}
+	link := personalLink.FindStringSubmatch(send(boss, "/admin/invite", url.Values{"name": {"Zoë"}}, "/admin/people/*"))
 	if link == nil {
+		t.Fatal("the dashboard shows no personal link")
+	}
+
+	client := browser()
+	send(client, "/t/"+link[1], nil, "/details")
+	send(client, "/details", url.Values{"first_name": {"Zoë"}, "last_name": {"Test-Surname"}, "country": {"DE"}, "email": {"zoe@private.example"}}, "/sign")
+	send(client, "/sign", url.Values{"agree": {"yes"}, "name": {"Zoë Test-Surname"}}, "/email")
+	p.wait("the confirmation email", func() bool { return len(p.g.To("zoe@private.example")) == 1 })
+	confirm := regexp.MustCompile(regexp.QuoteMeta(p.url) + `(/confirm/[A-Z2-7]+)`).FindStringSubmatch(p.g.To("zoe@private.example")[0].Text)
+	if confirm == nil {
 		t.Fatal("no link in the email")
 	}
-	post(link[1], nil, "/sign")
-	if n := len(p.g.Emails()); n != 1 {
-		t.Errorf("%d emails before the signature", n)
+	if n := len(p.g.Emails()); n != before+1 {
+		t.Errorf("%d emails before the address is confirmed", n)
 	}
-	post("/sign", url.Values{"agree": {"yes"}, "name": {"Zoë Test-Surname"}, "us": {"no"}}, "/status")
+	send(client, confirm[1], url.Values{}, "/status")
 
 	// The program sends the first request at once and the next one 30 seconds
 	// later. In between it is stopped and started again.
@@ -372,10 +409,17 @@ func TestProgram(t *testing.T) {
 	if n := requests(); n != 1 {
 		t.Errorf("%d requests right after a restart", n)
 	}
+
+	// somebody forgot the admin password
+	shows(t, send(boss, "/admin", nil, "/admin"), "<h1>Dashboard")
+	shows(t, must(t, env, "admin", "reset"), "old admin password doesn't work any more", regexp.QuoteMeta(p.url)+"/admin")
+	shows(t, send(boss, "/admin", nil, "/admin"), "Choose the password for your dashboard")
+	shows(t, send(boss, "/admin/setup", url.Values{"password": {password + "2"}, "again": {password + "2"}}, "/admin"), "<h1>Dashboard")
+	boss.CloseIdleConnections()
 	p.stop()
 	log := p.logged()
 	shows(t, log, "Expunge is running", "Expunge has stopped", "run started")
-	for _, private := range []string{"Zoë", "Surname", "private.example", token, link[1][9:], p.g.Password, "127.0.0.1:5"} {
+	for _, private := range []string{"Zoë", "Surname", "private.example", link[1], confirm[1][9:], p.g.Password, password, "127.0.0.1:5"} {
 		if strings.Contains(log, private) {
 			t.Errorf("the log contains %q:\n%s", private, log)
 		}
