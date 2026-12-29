@@ -4,89 +4,134 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"encoding/base32"
 	"errors"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
 
-const (
-	// tokenLife is how long a token works that nobody has used.
-	tokenLife = 14 * 24 * time.Hour
-	// sessionLife is how long a login lasts.
-	sessionLife = 24 * time.Hour
-)
+// sessionLife is how long a browser stays logged in after the personal link
+// was opened: long enough for a whole run.
+const sessionLife = 90 * 24 * time.Hour
 
-// Token is what the admin sees of a token. The token itself is not stored.
+// SessionLife is the same for the cookie.
+const SessionLife = sessionLife
+
+// Token is one person's access: the personal link and the run it leads to.
 type Token struct {
 	ID        string
-	Label     string
+	Label     string // whom the admin made it for
+	Link      string // the secret part of the personal link
 	CreatedAt time.Time
-	ExpiresAt time.Time
-	UsedAt    time.Time
 	RevokedAt time.Time
-	RunID     string
+	RunID     string // empty until the person has entered something
 	RunState  State
 }
 
 // Status describes the token in one word.
-func (t Token) Status(now time.Time) string {
+func (t Token) Status() string {
 	switch {
 	case !t.RevokedAt.IsZero():
 		return "revoked"
-	case !t.UsedAt.IsZero():
+	case t.RunID != "":
 		return "used"
-	case now.After(t.ExpiresAt):
-		return "expired"
 	}
 	return "new"
 }
 
-// newToken returns 130 random bits in groups that are easy to copy.
-func newToken() string {
-	t := rand.Text()
-	return t[:5] + "-" + t[5:10] + "-" + t[10:15] + "-" + t[15:20] + "-" + t[20:]
+// link is the secret part of a personal link: 130 bits that nobody can compute
+// without EXPUNGE_SECRET.
+func (s *Store) link(id string, version int) string {
+	return base32.StdEncoding.EncodeToString(s.hash("link", id+"\x00"+strconv.Itoa(version)))[:26]
 }
 
-// normalToken undoes what happens to a token when people copy it by hand. The
-// alphabet has no 0, 1 or 8.
+// deriveLinks stores the fingerprint of every link again.
+func (s *Store) deriveLinks(tx *sql.Tx) error {
+	rows, err := tx.Query(`SELECT id, version FROM tokens`)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	versions := map[string]int{}
+	for rows.Next() {
+		var id string
+		var version int
+		if err := rows.Scan(&id, &version); err != nil {
+			return err
+		}
+		versions[id] = version
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for id, version := range versions {
+		if _, err := tx.Exec(`UPDATE tokens SET hash = ? WHERE id = ?`, s.hash("token", s.link(id, version)), id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+var pastedLink = regexp.MustCompile(`(?i)/t/([a-z2-7]+)`)
+
+// normalToken finds the secret in a whole pasted link, and undoes what happens
+// to it when people copy it by hand. The alphabet has no 0, 1 or 8.
 func normalToken(s string) string {
+	if m := pastedLink.FindStringSubmatch(s); m != nil {
+		s = m[1]
+	}
 	return strings.NewReplacer("-", "", " ", "", "\t", "", "0", "O", "1", "I", "8", "B").Replace(strings.ToUpper(strings.TrimSpace(s)))
 }
 
-// CreateToken makes a token for one person. The second result is the token,
-// which can't be read again later.
-func (s *Store) CreateToken(ctx context.Context, label string) (Token, string, error) {
-	now := s.Now()
-	t := Token{ID: shortID(6), Label: label, CreatedAt: now, ExpiresAt: now.Add(tokenLife)}
-	secret := newToken()
-	_, err := s.db.ExecContext(ctx, `INSERT INTO tokens (id, hash, label, created_at, expires_at) VALUES (?, ?, ?, ?, ?)`,
-		t.ID, s.hash("token", normalToken(secret)), label, t.CreatedAt.UnixMilli(), t.ExpiresAt.UnixMilli())
-	return t, secret, err
+// CreateToken makes a personal link for somebody.
+func (s *Store) CreateToken(ctx context.Context, label string) (Token, error) {
+	t := Token{ID: shortID(6), Label: label, CreatedAt: s.Now()}
+	t.Link = s.link(t.ID, 1)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO tokens (id, hash, label, created_at) VALUES (?, ?, ?, ?)`, t.ID, s.hash("token", t.Link), label, t.CreatedAt.UnixMilli())
+	return t, err
 }
 
-// Tokens lists all tokens, oldest first.
-func (s *Store) Tokens(ctx context.Context) ([]Token, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT t.id, t.label, t.created_at, t.expires_at, t.used_at, t.revoked_at, coalesce(t.run_id, ''), coalesce(r.state, '')
-		FROM tokens t LEFT JOIN runs r ON r.id = t.run_id ORDER BY t.created_at, t.id`)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
+func (s *Store) tokens(ctx context.Context, where string, args ...any) ([]Token, error) {
 	var out []Token
-	for rows.Next() {
+	err := s.each(ctx, func(row scanner) error {
 		var t Token
-		var created, expires, used, revoked sql.NullInt64
-		if err := rows.Scan(&t.ID, &t.Label, &created, &expires, &used, &revoked, &t.RunID, &t.RunState); err != nil {
-			return nil, err
+		var version int
+		var created, revoked sql.NullInt64
+		if err := row.Scan(&t.ID, &version, &t.Label, &created, &revoked, &t.RunID, &t.RunState); err != nil {
+			return err
 		}
-		t.CreatedAt, t.ExpiresAt, t.UsedAt, t.RevokedAt = at(created), at(expires), at(used), at(revoked)
+		t.Link, t.CreatedAt, t.RevokedAt = s.link(t.ID, version), at(created), at(revoked)
 		out = append(out, t)
-	}
-	return out, rows.Err()
+		return nil
+	}, `SELECT t.id, t.version, t.label, t.created_at, t.revoked_at, coalesce(t.run_id, ''), coalesce(r.state, '')
+		FROM tokens t LEFT JOIN runs r ON r.id = t.run_id WHERE `+where+` ORDER BY t.created_at, t.id`, args...)
+	return out, err
 }
 
-// RevokeToken stops a token and ends its sessions. A run that has started goes
-// on; the admin can cancel it separately.
+// gone are the links that only say that everything is deleted.
+const gone = `(r.id IS NOT NULL AND (r.state = 'deleted' OR r.purge <> ''))`
+
+// Tokens lists the links of everybody whose data isn't deleted, oldest first.
+func (s *Store) Tokens(ctx context.Context) ([]Token, error) {
+	return s.tokens(ctx, `NOT `+gone)
+}
+
+// Token returns one of them.
+func (s *Store) Token(ctx context.Context, id string) (Token, error) {
+	all, err := s.tokens(ctx, `t.id = ? AND NOT `+gone, id)
+	if err == nil && len(all) == 0 {
+		err = ErrNotFound
+	}
+	if err != nil {
+		return Token{}, err
+	}
+	return all[0], nil
+}
+
+// RevokeToken stops a link and logs the person out. A run that has started
+// goes on; the admin can cancel it separately.
 func (s *Store) RevokeToken(ctx context.Context, id string) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		if err := oneOf(tx, ErrNotFound, `UPDATE tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`, s.nowMS(), id); err != nil {
@@ -97,91 +142,83 @@ func (s *Store) RevokeToken(ctx context.Context, id string) error {
 	})
 }
 
-// ReplaceToken gives a token a new secret, for somebody who lost theirs. The
-// person and the run stay the same; the old token and its sessions stop.
-func (s *Store) ReplaceToken(ctx context.Context, id string) (Token, string, error) {
-	now := s.Now()
-	secret := newToken()
-	t := Token{ID: id, CreatedAt: now, ExpiresAt: now.Add(tokenLife)}
+// ReplaceToken gives somebody a new link, because the old one got into the
+// wrong hands or was revoked. The person and the run stay the same.
+func (s *Store) ReplaceToken(ctx context.Context, id string) (Token, error) {
 	err := s.tx(ctx, func(tx *sql.Tx) error {
-		if err := oneOf(tx, ErrNotFound, `UPDATE tokens SET hash = ?, created_at = ?, expires_at = ? WHERE id = ? AND revoked_at IS NULL`,
-			s.hash("token", normalToken(secret)), now.UnixMilli(), t.ExpiresAt.UnixMilli(), id); err != nil {
+		var version int
+		err := tx.QueryRow(`SELECT version FROM tokens WHERE id = ?`, id).Scan(&version)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
 			return err
 		}
-		var used sql.NullInt64
-		if err := tx.QueryRow(`SELECT label, used_at FROM tokens WHERE id = ?`, id).Scan(&t.Label, &used); err != nil {
+		version++
+		if _, err := tx.Exec(`UPDATE tokens SET version = ?, hash = ?, old_hash = NULL, revoked_at = NULL WHERE id = ?`, version, s.hash("token", s.link(id, version)), id); err != nil {
 			return err
 		}
-		t.UsedAt = at(used)
-		_, err := tx.Exec(`DELETE FROM sessions WHERE token_id = ?`, id)
-		return err
-	})
-	return t, secret, err
-}
-
-// Login starts a session for a token. The first login creates the person's
-// run, which the token belongs to from then on. dryRun is fixed for the run at
-// that moment: what was confirmed without real emails must never turn into
-// real requests.
-func (s *Store) Login(ctx context.Context, token string, dryRun bool) (session string, err error) {
-	now := s.nowMS()
-	session = rand.Text() + rand.Text()
-	err = s.tx(ctx, func(tx *sql.Tx) error {
-		var id string
-		var expires int64
-		var run, state sql.NullString
-		err := tx.QueryRow(`SELECT t.id, t.expires_at, t.run_id, r.state FROM tokens t LEFT JOIN runs r ON r.id = t.run_id
-			WHERE t.hash = ? AND t.revoked_at IS NULL`, s.hash("token", normalToken(token))).Scan(&id, &expires, &run, &state)
-		switch {
-		case errors.Is(err, sql.ErrNoRows):
-			return ErrToken
-		case err != nil:
-			return err
-		case !run.Valid && now >= expires, state.String == string(StateDeleted):
-			return ErrToken
-		}
-		if !run.Valid {
-			runID := shortID(10)
-			if _, err := tx.Exec(`INSERT INTO runs (id, tag, state, dry_run, created_at, active_at) VALUES (?, ?, 'draft', ?, ?, ?)`,
-				runID, shortID(8), dryRun, now, now); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(`UPDATE tokens SET used_at = ?, run_id = ? WHERE id = ?`, now, runID, id); err != nil {
-				return err
-			}
-		}
-		_, err = tx.Exec(`INSERT INTO sessions (hash, token_id, expires_at) VALUES (?, ?, ?)`,
-			s.hash("session", session), id, s.Now().Add(sessionLife).UnixMilli())
+		_, err = tx.Exec(`DELETE FROM sessions WHERE token_id = ?`, id)
 		return err
 	})
 	if err != nil {
-		return "", err
+		return Token{}, err
 	}
-	return session, nil
+	return s.Token(ctx, id)
 }
 
-// Session returns the run a session belongs to.
-func (s *Store) Session(ctx context.Context, session string) (*Run, error) {
+// Login starts a session for whoever has a personal link. It works again and
+// again, for as long as nobody revokes the link. Nothing else happens, because
+// messengers and virus scanners open links too.
+func (s *Store) Login(ctx context.Context, link string) (session string, err error) {
 	var id string
-	err := s.db.QueryRowContext(ctx, `SELECT t.run_id FROM sessions s JOIN tokens t ON t.id = s.token_id
-		WHERE s.hash = ? AND s.expires_at > ? AND t.revoked_at IS NULL AND t.run_id IS NOT NULL`,
-		s.hash("session", session), s.nowMS()).Scan(&id)
+	err = s.db.QueryRowContext(ctx, `SELECT id FROM tokens WHERE (hash = ?1 OR old_hash = ?1) AND revoked_at IS NULL`, s.hash("token", normalToken(link))).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrToken
+	}
+	if err != nil {
+		return "", err
+	}
+	return s.enter(ctx, id)
+}
+
+// LoginRun starts a session for the person a run belongs to, who has just
+// proved who they are.
+func (s *Store) LoginRun(ctx context.Context, r *Run) (session string, err error) {
+	if r.Token == "" {
+		return "", ErrToken
+	}
+	return s.enter(ctx, r.Token)
+}
+
+func (s *Store) enter(ctx context.Context, token string) (string, error) {
+	session := rand.Text() + rand.Text()
+	_, err := s.db.ExecContext(ctx, `INSERT INTO sessions (hash, token_id, expires_at) VALUES (?, ?, ?)`, s.hash("session", session), token, s.Now().Add(sessionLife).UnixMilli())
+	return session, err
+}
+
+// Session returns the run a session belongs to. Before somebody has entered
+// anything, that is an empty draft without an ID, which isn't stored.
+func (s *Store) Session(ctx context.Context, session string) (*Run, error) {
+	var token string
+	var version int
+	var run sql.NullString
+	err := s.db.QueryRowContext(ctx, `SELECT t.id, t.version, t.run_id FROM sessions s JOIN tokens t ON t.id = s.token_id
+		WHERE s.hash = ? AND s.expires_at > ? AND t.revoked_at IS NULL`, s.hash("session", session), s.nowMS()).Scan(&token, &version, &run)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-	return s.Run(ctx, id)
+	if !run.Valid {
+		return &Run{Token: token, Link: s.link(token, version), State: StateDraft}, nil
+	}
+	return s.Run(ctx, run.String)
 }
 
 // Logout ends a session.
 func (s *Store) Logout(ctx context.Context, session string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE hash = ?`, s.hash("session", session))
 	return err
-}
-
-func oneOf(tx *sql.Tx, otherwise error, query string, args ...any) error {
-	res, err := tx.Exec(query, args...)
-	return one(res, err, otherwise)
 }

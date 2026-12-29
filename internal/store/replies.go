@@ -66,7 +66,7 @@ func (s *Store) Complete(ctx context.Context, runID string, t Totals, compose Co
 		if err := oneOf(tx, ErrState, `UPDATE runs SET state = 'complete', finished_at = ?, unread = 0 WHERE id = ? AND state = 'waiting' AND purge = ''`, now.UnixMilli(), runID); err != nil {
 			return err
 		}
-		r, err := runIn(tx, runID)
+		r, err := s.runIn(tx, runID)
 		if err != nil {
 			return err
 		}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
@@ -39,7 +40,7 @@ func (s *Store) Promote(ctx context.Context, max int, dryOnly bool, plan func(*R
 		if err := tx.QueryRow(`SELECT count(*) FROM runs WHERE state = 'sending' AND (dry_run = 1 OR NOT ?)`, dryOnly).Scan(&active); err != nil || active >= max {
 			return err
 		}
-		r, err := scanRun(tx.QueryRow(`SELECT `+runColumns+` FROM runs WHERE state = 'queued' AND purge = '' AND (dry_run = 1 OR NOT ?) ORDER BY queued_at, rowid LIMIT 1`, dryOnly))
+		r, err := s.scanRun(tx.QueryRow(`SELECT `+runColumns+` FROM runs WHERE state = 'queued' AND purge = '' AND (dry_run = 1 OR NOT ?) ORDER BY queued_at, rowid LIMIT 1`, dryOnly))
 		if errors.Is(err, ErrNotFound) {
 			return nil
 		}
@@ -62,7 +63,7 @@ func (s *Store) Promote(ctx context.Context, max int, dryOnly bool, plan func(*R
 		if err := dropMail(tx, r.ID); err != nil { // a queue notice that hasn't gone out is outdated now
 			return err
 		}
-		if started, err = runIn(tx, r.ID); err != nil {
+		if started, err = s.runIn(tx, r.ID); err != nil {
 			return err
 		}
 		return s.enqueue(tx, started, KindStarted, r.Details.Email, compose(started, ""))
@@ -82,7 +83,7 @@ func (s *Store) NotifyQueued(ctx context.Context, compose func(r *Run, position 
 	}
 	for _, id := range ids {
 		err := s.tx(ctx, func(tx *sql.Tx) error {
-			r, err := runIn(tx, id)
+			r, err := s.runIn(tx, id)
 			if err != nil || r.State != StateQueued {
 				return err
 			}
@@ -192,6 +193,10 @@ func (s *Store) Progress(ctx context.Context, runID string) (Progress, error) {
 	return p, err
 }
 
+// MetaFirstRequest is when the first real request went out. The daily limit
+// rises from then on.
+const MetaFirstRequest = "first_request_at"
+
 // Limits are the numbers of broker emails allowed in any 24 hours.
 type Limits struct{ PerPerson, Total int }
 
@@ -209,7 +214,7 @@ var (
 func (s *Store) Claim(ctx context.Context, runID string, l Limits) (*Request, error) {
 	var claimed *Request
 	err := s.tx(ctx, func(tx *sql.Tx) error {
-		r, err := runIn(tx, runID)
+		r, err := s.runIn(tx, runID)
 		if err != nil {
 			return err
 		}
@@ -240,6 +245,9 @@ func (s *Store) Claim(ctx context.Context, runID string, l Limits) (*Request, er
 			return err
 		}
 		if _, err := tx.Exec(`INSERT INTO contacts (run_id, person, broker_id, started_at) VALUES (?, ?, ?, ?)`, runID, who, q.BrokerID, now); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING`, MetaFirstRequest, strconv.FormatInt(now, 10)); err != nil {
 			return err
 		}
 		q.Tries++
@@ -322,7 +330,7 @@ func (s *Store) FinishSending(ctx context.Context, runID string) (bool, error) {
 // anyone.
 func (s *Store) SimulateSending(ctx context.Context, runID string, brokerIDs []string) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
-		r, err := runIn(tx, runID)
+		r, err := s.runIn(tx, runID)
 		if err != nil {
 			return err
 		}

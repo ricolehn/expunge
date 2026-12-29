@@ -1,5 +1,5 @@
-// Package store keeps Expunge's own data in SQLite: tokens, runs, the queue,
-// what was sent to whom, results and outgoing emails to users.
+// Package store keeps Expunge's own data in SQLite: personal links, runs, the
+// queue, what was sent to whom, results and outgoing emails to users.
 package store
 
 import (
@@ -9,10 +9,12 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	_ "embed"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/url"
 	"strconv"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite" // the database driver
@@ -21,14 +23,17 @@ import (
 //go:embed schema.sql
 var schema string
 
+//go:embed upgrade2.sql
+var upgrade2 string
+
 // schemaVersion goes up with every change to the schema; see migrate.
-const schemaVersion = 1
+const schemaVersion = 2
 
 // Errors callers can act on.
 var (
-	// ErrToken covers every reason a token doesn't work, so that the login
-	// page can't be used to find out which one it is.
-	ErrToken = errors.New("this token is unknown, expired, revoked or used up")
+	// ErrToken covers every reason a link doesn't work, so that nobody can
+	// find out which one it is.
+	ErrToken = errors.New("this link is unknown or was replaced")
 	// ErrState means the run has moved on and the action no longer fits.
 	ErrState = errors.New("this is not possible any more")
 	// ErrNotFound means there is no such row.
@@ -43,6 +48,8 @@ type Store struct {
 	secret []byte
 	// Now is the clock. Tests replace it.
 	Now func() time.Time
+
+	password sync.Mutex // held while a password is checked, which is slow on purpose
 }
 
 // Open opens or creates the database.
@@ -57,7 +64,7 @@ func Open(path string, secret []byte) (*Store, error) {
 		return nil, err
 	}
 	s := &Store{db: db, secret: secret, Now: time.Now}
-	if err := s.migrate(context.Background()); err != nil {
+	if err := errors.Join(s.migrate(context.Background()), s.checkSecret(context.Background())); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("database %s: %w", path, err)
 	}
@@ -73,17 +80,59 @@ func (s *Store) migrate(ctx context.Context) error {
 		if err := tx.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil {
 			return err
 		}
-		switch {
-		case v == schemaVersion:
+		var err error
+		switch v {
+		case schemaVersion:
 			return nil
-		case v > schemaVersion:
-			return fmt.Errorf("it was written by a newer version of Expunge (schema %d, this one knows %d)", v, schemaVersion)
+		case 0:
+			_, err = tx.Exec(schema)
+		case 1:
+			if _, err = tx.Exec(upgrade2, s.nowMS()); err == nil {
+				err = s.deriveLinks(tx)
+			}
+		default:
+			err = fmt.Errorf("it was written by a newer version of Expunge (schema %d, this one knows %d)", v, schemaVersion)
 		}
-		if _, err := tx.Exec(schema); err != nil {
+		if err != nil {
 			return err
 		}
-		_, err := tx.Exec(`PRAGMA user_version = ` + strconv.Itoa(schemaVersion))
+		_, err = tx.Exec(`PRAGMA user_version = ` + strconv.Itoa(schemaVersion))
 		return err
+	})
+}
+
+// MetaNewSecret is set if EXPUNGE_SECRET has changed, until the admin has seen
+// that everybody needs their link again.
+const MetaNewSecret = "new_secret"
+
+// checkSecret notices that EXPUNGE_SECRET has changed. Everything that was
+// protected with the old one is useless then, so it is made again: personal
+// links get new secrets, and the admin chooses a new password.
+func (s *Store) checkSecret(ctx context.Context) error {
+	const key = "secret_check"
+	now := hex.EncodeToString(s.hash("check", ""))
+	was, err := s.Meta(ctx, key)
+	if err != nil || was == now {
+		return err
+	}
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		if err := setMeta(tx, key, now); err != nil || was == "" {
+			return err
+		}
+		for _, q := range []string{
+			`UPDATE tokens SET old_hash = NULL`,
+			`DELETE FROM sessions`,
+			`DELETE FROM confirmations`,
+			`DELETE FROM admin_sessions`,
+			`DELETE FROM meta WHERE key = '` + metaPassword + `'`,
+			`INSERT INTO meta (key, value) SELECT '` + MetaNewSecret + `', '1' WHERE EXISTS (SELECT 1 FROM tokens WHERE label <> '')
+				ON CONFLICT (key) DO NOTHING`,
+		} {
+			if _, err := tx.Exec(q); err != nil {
+				return err
+			}
+		}
+		return s.deriveLinks(tx)
 	})
 }
 
@@ -154,24 +203,50 @@ func one(res sql.Result, err error, otherwise error) error {
 	return otherwise
 }
 
-// Meta returns a stored value, or "" if there is none.
-func (s *Store) Meta(ctx context.Context, key string) (string, error) {
+func oneOf(tx *sql.Tx, otherwise error, query string, args ...any) error {
+	res, err := tx.Exec(query, args...)
+	return one(res, err, otherwise)
+}
+
+// ---- single values ----
+
+type database interface {
+	Exec(query string, args ...any) (sql.Result, error)
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+func meta(db database, key string) (string, error) {
 	var v string
-	err := s.db.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = ?`, key).Scan(&v)
+	err := db.QueryRow(`SELECT value FROM meta WHERE key = ?`, key).Scan(&v)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
 	return v, err
 }
 
-// SetMeta stores a value; "" removes it.
-func (s *Store) SetMeta(ctx context.Context, key, value string) error {
+func setMeta(db database, key, value string) error {
 	if value == "" {
-		_, err := s.db.ExecContext(ctx, `DELETE FROM meta WHERE key = ?`, key)
+		_, err := db.Exec(`DELETE FROM meta WHERE key = ?`, key)
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, key, value)
+	_, err := db.Exec(`INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, key, value)
 	return err
+}
+
+// Meta returns a stored value, or "" if there is none.
+func (s *Store) Meta(ctx context.Context, key string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	return meta(s.db, key)
+}
+
+// SetMeta stores a value; "" removes it.
+func (s *Store) SetMeta(ctx context.Context, key, value string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return setMeta(s.db, key, value)
 }
 
 // MetaTime reads a time stored with SetMetaTime.

@@ -40,20 +40,27 @@ CREATE TABLE runs (
 CREATE INDEX runs_state ON runs (state);
 CREATE INDEX runs_email ON runs (email);
 
+-- A person's personal link. Its secret isn't stored: it is computed from the id,
+-- the version and EXPUNGE_SECRET, so that the link can be shown again.
 CREATE TABLE tokens (
 	id         TEXT PRIMARY KEY,
-	hash       BLOB NOT NULL UNIQUE,
-	label      TEXT NOT NULL,
+	hash       BLOB NOT NULL UNIQUE,        -- of the link's secret
+	old_hash   BLOB UNIQUE,                 -- of the token v0.1.0 made; it works until there is a new link
+	version    INTEGER NOT NULL DEFAULT 1,  -- a new link raises it
+	label      TEXT NOT NULL,               -- whom the admin made it for, empty once everything is deleted
 	created_at INTEGER NOT NULL,
-	expires_at INTEGER NOT NULL,  -- only counts until the first use
-	used_at    INTEGER,
 	revoked_at INTEGER,
-	run_id     TEXT REFERENCES runs (id)
+	run_id     TEXT UNIQUE REFERENCES runs (id)
 ) STRICT;
 
 CREATE TABLE sessions (
 	hash       BLOB PRIMARY KEY,
 	token_id   TEXT NOT NULL REFERENCES tokens (id) ON DELETE CASCADE,
+	expires_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE admin_sessions (
+	hash       BLOB PRIMARY KEY,
 	expires_at INTEGER NOT NULL
 ) STRICT;
 

@@ -67,32 +67,39 @@ func details(email string) person.Details {
 	return person.Details{FirstName: strings.ToUpper(name[:1]) + name[1:], LastName: "Test-Surname", Country: "DE", Email: email, Street: "Secret Street 1"}
 }
 
-// draft logs somebody in and submits their details.
-func (f *fixture) draft(email string, dry bool) (id, secret string) {
+// form lets somebody open their link and fill in the form.
+func (f *fixture) form(email string, dry bool) *Run {
 	f.t.Helper()
-	_, token, err := f.CreateToken(f.ctx, "for "+email)
+	tok, err := f.CreateToken(f.ctx, "for "+email)
 	f.ok(err)
-	session, err := f.Login(f.ctx, token, dry)
+	session, err := f.Login(f.ctx, tok.Link)
 	f.ok(err)
+	f.ok(f.SaveDetails(f.ctx, tok.ID, details(email), dry))
 	r, err := f.Session(f.ctx, session)
 	f.ok(err)
-	f.ok(f.SaveDetails(f.ctx, r.ID, details(email)))
-	f.ok(f.Submit(f.ctx, r.ID, link(&secret)))
+	return r
+}
+
+// draft does everything up to the link in the confirmation email.
+func (f *fixture) draft(email string, dry bool) (id, secret string) {
+	f.t.Helper()
+	r := f.form(email, dry)
+	f.ok(f.Sign(f.ctx, r.ID, "A Test", "I authorize.", false, dry, link(&secret)))
 	return r.ID, secret
 }
 
 // queued takes somebody all the way into the queue.
 func (f *fixture) queued(email string, us bool) string {
 	f.t.Helper()
-	id, secret := f.draft(email, false)
+	r, secret := f.form(email, false), ""
+	if us {
+		f.ok(f.ChooseUS(f.ctx, r.ID, true))
+	}
+	f.ok(f.Sign(f.ctx, r.ID, "A Test", "I authorize.", us, false, link(&secret)))
 	_, err := f.ConfirmEmail(f.ctx, secret)
 	f.ok(err)
-	if us {
-		f.ok(f.ChooseUS(f.ctx, id, true))
-	}
-	f.ok(f.Sign(f.ctx, id, "A Test", "I authorize.", us))
 	f.now = f.now.Add(time.Second)
-	return id
+	return r.ID
 }
 
 func list(n int, region string) []brokers.Broker {
@@ -119,75 +126,147 @@ func (f *fixture) state(id string) State {
 
 var wide = Limits{PerPerson: 1000, Total: 1000}
 
-func TestToken(t *testing.T) {
-	f := open(t)
-	tok, secret, err := f.CreateToken(f.ctx, "Alice")
+// all is every file of the database.
+func (f *fixture) all() []byte {
+	f.t.Helper()
+	files, err := filepath.Glob(filepath.Join(f.dir, "*"))
 	f.ok(err)
-	if len(strings.ReplaceAll(secret, "-", "")) != 26 {
-		t.Errorf("token %q doesn't have 26 characters (130 bits)", secret)
+	var out []byte
+	for _, name := range files {
+		content, err := os.ReadFile(name)
+		f.ok(err)
+		out = append(out, content...)
 	}
-	db, _ := os.ReadFile(filepath.Join(f.dir, "expunge.db-wal"))
-	if bytes.Contains(db, []byte(secret)) || bytes.Contains(db, []byte(normalToken(secret))) {
-		t.Error("the token itself is stored")
-	}
-
-	for _, wrong := range []string{"", "nonsense", secret[:len(secret)-1]} {
-		_, err := f.Login(f.ctx, wrong, true)
-		f.is(err, ErrToken)
-	}
-	// copied by hand
-	s1, err := f.Login(f.ctx, " "+strings.ToLower(strings.ReplaceAll(secret, "-", " "))+"\n", true)
-	f.ok(err)
-	r1, err := f.Session(f.ctx, s1)
-	f.ok(err)
-	if !r1.DryRun || r1.State != StateDraft {
-		t.Errorf("new run: %+v", r1)
-	}
-
-	// The token stays with that person, also long after it would have expired.
-	f.now = f.now.Add(60 * 24 * time.Hour)
-	s2, err := f.Login(f.ctx, secret, false)
-	f.ok(err)
-	r2, err := f.Session(f.ctx, s2)
-	f.ok(err)
-	if r2.ID != r1.ID || !r2.DryRun {
-		t.Errorf("second login got run %s, dry run %v", r2.ID, r2.DryRun)
-	}
-	_, err = f.Session(f.ctx, s1)
-	f.is(err, ErrNotFound) // the first login is over by now
-
-	// Somebody loses their token.
-	_, again, err := f.ReplaceToken(f.ctx, tok.ID)
-	f.ok(err)
-	_, err = f.Session(f.ctx, s2)
-	f.is(err, ErrNotFound)
-	_, err = f.Login(f.ctx, secret, true)
-	f.is(err, ErrToken)
-	s3, err := f.Login(f.ctx, again, true)
-	f.ok(err)
-	if r3, err := f.Session(f.ctx, s3); err != nil || r3.ID != r1.ID {
-		t.Errorf("the replacement leads to %v, %v", r3, err)
-	}
-
-	f.ok(f.RevokeToken(f.ctx, tok.ID))
-	_, err = f.Session(f.ctx, s3)
-	f.is(err, ErrNotFound)
-	_, err = f.Login(f.ctx, again, true)
-	f.is(err, ErrToken)
-	f.is(f.RevokeToken(f.ctx, tok.ID), ErrNotFound)
+	return out
 }
 
-func TestUnusedTokenExpires(t *testing.T) {
+func TestLink(t *testing.T) {
 	f := open(t)
-	_, secret, err := f.CreateToken(f.ctx, "Bob")
+	tok, err := f.CreateToken(f.ctx, "Alice")
 	f.ok(err)
-	f.now = f.now.Add(14 * 24 * time.Hour)
-	_, err = f.Login(f.ctx, secret, true)
+	other, err := f.CreateToken(f.ctx, "Bob")
+	f.ok(err)
+	if len(tok.Link) != 26 || tok.Link == other.Link {
+		t.Errorf("link %q doesn't have 26 characters (130 bits), or both are the same", tok.Link)
+	}
+	if bytes.Contains(f.all(), []byte(tok.Link)) || !bytes.Contains(f.all(), []byte(tok.ID)) {
+		t.Error("the link itself is stored, or the test looks in the wrong place")
+	}
+	for _, wrong := range []string{"", "nonsense", tok.Link[:25], "https://x.example/t/"} {
+		_, err := f.Login(f.ctx, wrong)
+		f.is(err, ErrToken)
+	}
+
+	// Opening it doesn't change anything, because messengers and scanners do
+	// that too.
+	for range 3 {
+		s, err := f.Login(f.ctx, tok.Link)
+		f.ok(err)
+		r, err := f.Session(f.ctx, s)
+		f.ok(err)
+		if r.ID != "" || r.State != StateDraft || r.Token != tok.ID || r.Link != tok.Link {
+			t.Errorf("before anything is entered: %+v", r)
+		}
+	}
+	if runs, _ := f.Runs(f.ctx); len(runs) != 0 {
+		t.Errorf("%d runs", len(runs))
+	}
+
+	// The first details begin the run, and the link leads there for years, in
+	// every form in which people pass it on.
+	f.ok(f.SaveDetails(f.ctx, tok.ID, details("alice@private.example"), false))
+	for _, form := range []string{tok.Link, " " + strings.ToLower(tok.Link[:13]+"-"+tok.Link[13:]) + "\n", strings.NewReplacer("O", "0", "I", "1", "B", "8").Replace(tok.Link), "Look: https://expunge.example.com/t/" + tok.Link + " !"} {
+		f.now = f.now.Add(365 * 24 * time.Hour)
+		f.ok(f.Tidy(f.ctx))
+		s, err := f.Login(f.ctx, form)
+		f.ok(err)
+		if r, err := f.Session(f.ctx, s); err != nil || r.Details.FirstName != "Alice" || r.Link != tok.Link {
+			t.Errorf("%q leads to %+v, %v", form, r, err)
+		}
+	}
+	if all, err := f.Tokens(f.ctx); err != nil || len(all) != 2 || all[0].Status() != "used" || all[1].Status() != "new" || all[0].Link != tok.Link {
+		t.Errorf("links: %+v, %v", all, err)
+	}
+
+	// A new link ends the old one, also where somebody is logged in.
+	s1, err := f.Login(f.ctx, tok.Link)
+	f.ok(err)
+	again, err := f.ReplaceToken(f.ctx, tok.ID)
+	f.ok(err)
+	if again.Link == tok.Link || again.Label != "Alice" {
+		t.Errorf("the new link: %+v", again)
+	}
+	_, err = f.Session(f.ctx, s1)
+	f.is(err, ErrNotFound)
+	_, err = f.Login(f.ctx, tok.Link)
 	f.is(err, ErrToken)
-	all, err := f.Tokens(f.ctx)
+	s2, err := f.Login(f.ctx, again.Link)
 	f.ok(err)
-	if len(all) != 1 || all[0].Status(f.now.Add(time.Second)) != "expired" {
-		t.Errorf("tokens: %+v", all)
+
+	f.ok(f.RevokeToken(f.ctx, tok.ID))
+	_, err = f.Session(f.ctx, s2)
+	f.is(err, ErrNotFound)
+	_, err = f.Login(f.ctx, again.Link)
+	f.is(err, ErrToken)
+	f.is(f.RevokeToken(f.ctx, tok.ID), ErrNotFound)
+	third, err := f.ReplaceToken(f.ctx, tok.ID) // changed their mind
+	f.ok(err)
+	s3, err := f.Login(f.ctx, third.Link)
+	f.ok(err)
+	if r, err := f.Session(f.ctx, s3); err != nil || r.Details.FirstName != "Alice" {
+		t.Errorf("the third link leads to %+v, %v", r, err)
+	}
+	_, err = f.ReplaceToken(f.ctx, "nobody")
+	f.is(err, ErrNotFound)
+
+	f.now = f.now.Add(sessionLife)
+	_, err = f.Session(f.ctx, s3)
+	f.is(err, ErrNotFound)
+}
+
+// With another EXPUNGE_SECRET nothing old may work, and everything new must.
+func TestNewSecret(t *testing.T) {
+	f := open(t)
+	r := f.form("alice@private.example", false)
+	session, err := f.Login(f.ctx, r.Link)
+	f.ok(err)
+	f.ok(f.OpenSetup(f.ctx))
+	admin, err := f.CreateAdmin(f.ctx, "correct horse")
+	f.ok(err)
+	reopen := func(secret string) *Store {
+		s, err := Open(filepath.Join(f.dir, "expunge.db"), []byte(secret))
+		f.ok(err)
+		t.Cleanup(func() { _ = s.Close() })
+		s.Now = f.Now
+		return s
+	}
+	same := reopen(string(f.secret))
+	if v, _ := same.Meta(f.ctx, MetaNewSecret); v != "" {
+		t.Error("the same secret counts as a new one")
+	}
+	_, err = same.Session(f.ctx, session)
+	f.ok(err)
+
+	s := reopen("another-secret-another-secret-12")
+	if v, _ := s.Meta(f.ctx, MetaNewSecret); v == "" {
+		t.Error("nobody learns that the links have changed")
+	}
+	_, err = s.Session(f.ctx, session)
+	f.is(err, ErrNotFound)
+	if ok, _ := s.AdminSession(f.ctx, admin); ok {
+		t.Error("the admin is still logged in")
+	}
+	if exists, _, _ := s.Admin(f.ctx); exists {
+		t.Error("there is a password that can't be right")
+	}
+	_, err = s.Login(f.ctx, r.Link)
+	f.is(err, ErrToken)
+	all, err := s.Tokens(f.ctx)
+	f.ok(err)
+	next, err := s.Login(f.ctx, all[0].Link)
+	f.ok(err)
+	if got, err := s.Session(f.ctx, next); err != nil || got.ID != r.ID {
+		t.Errorf("the new link leads to %+v, %v", got, err)
 	}
 }
 
@@ -195,27 +274,36 @@ func TestUnusedTokenExpires(t *testing.T) {
 // nobody gets into the queue, no matter what the code above tries.
 func TestNothingWithoutConsent(t *testing.T) {
 	f := open(t)
-	id, secret := f.draft("alice@private.example", false)
-
-	f.is(f.Sign(f.ctx, id, "A Test", "I authorize.", false), ErrState) // not confirmed
-	f.is(f.ChooseUS(f.ctx, id, true), ErrState)
-	for _, state := range []State{StateQueued, StateSending, StateWaiting, StateComplete} {
-		if _, err := f.db.Exec(`UPDATE runs SET state = ? WHERE id = ?`, string(state), id); err == nil {
-			t.Fatalf("the database accepts %s without confirmation and signature", state)
+	for _, columns := range []string{``, `email_confirmed_at = 1, `, `signed_at = 1, signed_name = 'A', authorization_text = 'I', `} {
+		r := f.form("alice@private.example", false)
+		for _, state := range []State{StateQueued, StateSending, StateWaiting, StateComplete} {
+			if _, err := f.db.Exec(`UPDATE runs SET `+columns+`state = ? WHERE id = ?`, string(state), r.ID); err == nil {
+				t.Fatalf("the database accepts %s with only %q", state, columns)
+			}
 		}
 	}
-	_, err := f.ConfirmEmail(f.ctx, secret)
-	f.ok(err)
-	if _, err := f.db.Exec(`UPDATE runs SET state = 'queued' WHERE id = ?`, id); err == nil {
-		t.Fatal("the database accepts a queued run without a signature")
+
+	r := f.form("alice@private.example", false)
+	id := r.ID
+	var secret string
+	f.is(f.Sign(f.ctx, id, "A Test", "I authorize.", true, false, plain), ErrState) // the text names another choice than the stored one
+	f.ok(f.ChooseUS(f.ctx, id, true))
+	f.is(f.Sign(f.ctx, id, "A Test", "I authorize.", false, false, plain), ErrState)
+	f.ok(f.ChooseUS(f.ctx, id, false))
+	f.ok(f.Sign(f.ctx, id, "A Test", "I authorize.", false, false, link(&secret)))
+	if got, _ := f.Run(f.ctx, id); got.State != StateDraft || got.Editable() || !got.Unconfirmed() {
+		t.Errorf("signed: %+v", got)
 	}
+	f.is(f.Sign(f.ctx, id, "A Test", "I authorize.", false, false, plain), ErrState)
+	f.is(f.ChooseUS(f.ctx, id, true), ErrState)
+	f.is(f.SaveDetails(f.ctx, r.Token, details("other@private.example"), false), ErrState)
 	if r := f.promote(2, 3); r != nil {
 		t.Fatalf("%s started", r.ID)
 	}
-	f.is(f.Sign(f.ctx, id, "A Test", "I authorize.", true), ErrState) // the text names another choice than the stored one
-	f.ok(f.Sign(f.ctx, id, "A Test", "I authorize.", false))
+	_, err := f.ConfirmEmail(f.ctx, secret)
+	f.ok(err)
 	if f.state(id) != StateQueued {
-		t.Error("signed but not queued")
+		t.Error("confirmed but not queued")
 	}
 
 	// A request can't be marked as going out while its run isn't sending.
@@ -247,36 +335,42 @@ func TestConfirmationLink(t *testing.T) {
 
 	r, err := f.Confirmation(f.ctx, third) // a scanner opens the link
 	f.ok(err)
-	if !r.ConfirmedAt.IsZero() {
+	if !r.ConfirmedAt.IsZero() || r.State != StateDraft {
 		t.Error("only looking at the link confirms the address")
 	}
 	for range 2 { // pressing twice is fine
 		r, err = f.ConfirmEmail(f.ctx, third)
 		f.ok(err)
+		f.now = f.now.Add(time.Minute)
 	}
-	if r.ID != id || r.ConfirmedAt.IsZero() {
+	if r.ID != id || r.State != StateQueued || r.Details.Email != "alice@private.example" || !r.QueuedAt.Equal(r.ConfirmedAt) {
 		t.Errorf("confirmed %+v", r)
 	}
 	f.is(f.ResendConfirmation(f.ctx, id, plain), ErrState)
+	f.is(f.ChangeEmail(f.ctx, id, "bob@private.example", plain), ErrState)
+	f.is(f.StartOver(f.ctx, id), ErrState)
 
 	// Nobody can use the form to flood an address.
 	id, _ = f.draft("bob@private.example", false)
+	bob, err := f.Run(f.ctx, id)
+	f.ok(err)
 	sent := 1
 	for range 20 {
 		f.now = f.now.Add(2 * time.Minute)
 		if err := f.ResendConfirmation(f.ctx, id, plain); err == nil {
 			sent++
-		} else if !errors.Is(err, ErrState) { // the form is still open
+		} else {
 			f.is(err, ErrTooMany)
 		}
-		if err := f.StartOver(f.ctx, id); err != nil {
-			t.Fatal(err)
-		}
-		f.ok(f.SaveDetails(f.ctx, id, details("bob@private.example")))
-		if err := f.Submit(f.ctx, id, plain); err == nil {
+		f.ok(f.StartOver(f.ctx, id))
+		f.ok(f.SaveDetails(f.ctx, bob.Token, details("bob@private.example"), false))
+		if err := f.Sign(f.ctx, id, "Bob", "I authorize.", false, false, plain); err == nil {
 			sent++
 		} else {
 			f.is(err, ErrTooMany)
+			if r, _ := f.Run(f.ctx, id); !r.Unconfirmed() {
+				t.Fatal("the signature is lost because of the limit")
+			}
 		}
 	}
 	if sent != 5 {
@@ -290,6 +384,9 @@ func TestOnePersonOneRun(t *testing.T) {
 	_, secret := f.draft("Alice@Private.example", false)
 	_, err := f.ConfirmEmail(f.ctx, secret)
 	f.is(err, ErrEmailBusy)
+	_, secret = f.draft("alice@private.example", true) // a test run doesn't write to anyone
+	_, err = f.ConfirmEmail(f.ctx, secret)
+	f.ok(err)
 }
 
 func TestQueue(t *testing.T) {
@@ -360,7 +457,6 @@ func TestDryOnly(t *testing.T) {
 	dry, secret := f.draft("carol@private.example", true)
 	_, err := f.ConfirmEmail(f.ctx, secret)
 	f.ok(err)
-	f.ok(f.Sign(f.ctx, dry, "Carol", "I authorize.", false))
 
 	r, err := f.Promote(f.ctx, 1, true, func(*Run) []brokers.Broker { return list(3, "eu") }, plain)
 	f.ok(err)
@@ -612,8 +708,14 @@ func TestDelete(t *testing.T) {
 	if f.state(id) != StateDeleted || f.state(other) != StateSending {
 		t.Error("wrong run deleted")
 	}
-	if tokens, _ := f.Tokens(f.ctx); len(tokens) != 1 {
+	if tokens, _ := f.Tokens(f.ctx); len(tokens) != 1 || tokens[0].Label != "for bob@private.example" {
 		t.Errorf("tokens left: %+v", tokens)
+	}
+	// Her link still works, but only to say that everything is gone.
+	session, err := f.Login(f.ctx, r.Link)
+	f.ok(err)
+	if r, err = f.Session(f.ctx, session); err != nil || r.State != StateDeleted || !r.DeletedAt.Equal(f.now) || r.Details.FirstName != "" || !r.CreatedAt.IsZero() {
+		t.Errorf("the link of somebody who is deleted leads to %+v, %v", r, err)
 	}
 
 	files, _ := filepath.Glob(filepath.Join(f.dir, "*"))
@@ -714,6 +816,147 @@ func TestAdminNoticeOnceADay(t *testing.T) {
 	if n := count(); n != 3 {
 		t.Errorf("%d notices on the next day, want 3", n)
 	}
+}
+
+// A form that nobody finished is deleted after a while, but the person is
+// still invited.
+func TestExpire(t *testing.T) {
+	f := open(t)
+	draft := f.form("alice@private.example", false)
+	session, err := f.Login(f.ctx, draft.Link)
+	f.ok(err)
+	f.now = f.now.Add(30 * 24 * time.Hour)
+	ids, err := f.Expired(f.ctx, 30*24*time.Hour)
+	f.ok(err)
+	if len(ids) != 1 || ids[0] != draft.ID {
+		t.Fatalf("expired: %v", ids)
+	}
+	f.ok(f.Expire(f.ctx, draft.ID))
+	f.ok(f.PurgeDone(f.ctx, draft.ID))
+	r, err := f.Session(f.ctx, session)
+	f.ok(err)
+	if r.ID != "" || r.Details.FirstName != "" || r.Link != draft.Link {
+		t.Errorf("after the deletion: %+v", r)
+	}
+	if bytes.Contains(f.all(), []byte("Alice")) {
+		t.Error("the details are still there")
+	}
+	f.ok(f.SaveDetails(f.ctx, r.Token, details("alice@private.example"), false))
+	if all, _ := f.Tokens(f.ctx); len(all) != 1 || all[0].Label != "for alice@private.example" || all[0].RunID == draft.ID {
+		t.Errorf("links: %+v", all)
+	}
+}
+
+// A test run never turns into a real one by itself: nothing but the details is
+// taken over.
+func TestStartForReal(t *testing.T) {
+	f := open(t)
+	id, secret := f.draft("alice@private.example", true)
+	_, err := f.ConfirmEmail(f.ctx, secret)
+	f.ok(err)
+	f.is(f.StartForReal(f.ctx, id), ErrState) // not over yet
+	_, err = f.Promote(f.ctx, 1, false, func(*Run) []brokers.Broker { return list(2, "eu") }, plain)
+	f.ok(err)
+	f.ok(f.SimulateSending(f.ctx, id, []string{"eu-000", "eu-001"}))
+	_, err = f.FinishSending(f.ctx, id)
+	f.ok(err)
+	f.ok(f.Complete(f.ctx, id, Totals{}, plain))
+	test, err := f.Run(f.ctx, id)
+	f.ok(err)
+	f.now = f.now.Add(time.Hour)
+	f.ok(f.StartForReal(f.ctx, id))
+	f.is(f.StartForReal(f.ctx, id), ErrState)
+
+	session, err := f.Login(f.ctx, test.Link)
+	f.ok(err)
+	r, err := f.Session(f.ctx, session)
+	f.ok(err)
+	if r.ID == id || r.DryRun || r.State != StateDraft || r.Details.FirstName != "Alice" || r.Editable() || r.Unconfirmed() || !r.ConfirmedAt.IsZero() || r.Tag == test.Tag {
+		t.Errorf("the real run: %+v", r)
+	}
+	if purges, _ := f.Purges(f.ctx); len(purges) != 1 || purges[0].RunID != id {
+		t.Errorf("the test run isn't deleted: %+v", purges)
+	}
+	f.is(f.SaveDetails(f.ctx, r.Token, details("bob@private.example"), false), ErrState)
+	_, err = f.ConfirmEmail(f.ctx, secret)
+	f.is(err, ErrNotFound)
+	f.ok(f.Sign(f.ctx, r.ID, "Alice", "I authorize.", false, false, link(&secret)))
+	_, err = f.ConfirmEmail(f.ctx, secret)
+	f.ok(err)
+	if f.state(r.ID) != StateQueued {
+		t.Error("the real run can't start")
+	}
+	f.is(f.StartForReal(f.ctx, r.ID), ErrState)
+}
+
+func TestAdmin(t *testing.T) {
+	f := open(t)
+	if exists, setup, err := f.Admin(f.ctx); exists || !setup.IsZero() || err != nil {
+		t.Errorf("a new database: %v, %v, %v", exists, setup, err)
+	}
+	_, err := f.CreateAdmin(f.ctx, "too early")
+	f.is(err, ErrState)
+	_, err = f.LoginAdmin(f.ctx, "")
+	f.is(err, ErrPassword)
+
+	f.ok(f.OpenSetup(f.ctx))
+	if _, setup, _ := f.Admin(f.ctx); !setup.Equal(f.now.Add(30 * time.Minute)) {
+		t.Errorf("the password can be chosen until %v", setup)
+	}
+	f.now = f.now.Add(30 * time.Minute)
+	if _, setup, _ := f.Admin(f.ctx); !setup.IsZero() {
+		t.Error("the setup never closes")
+	}
+	_, err = f.CreateAdmin(f.ctx, "too late")
+	f.is(err, ErrState)
+
+	f.ok(f.OpenSetup(f.ctx))
+	first, err := f.CreateAdmin(f.ctx, "correct horse")
+	f.ok(err)
+	_, err = f.CreateAdmin(f.ctx, "somebody else")
+	f.is(err, ErrState)
+	f.ok(f.OpenSetup(f.ctx)) // the next start
+	_, err = f.CreateAdmin(f.ctx, "somebody else")
+	f.is(err, ErrState)
+	if bytes.Contains(f.all(), []byte("correct horse")) {
+		t.Error("the password is stored")
+	}
+
+	_, err = f.LoginAdmin(f.ctx, "Correct horse")
+	f.is(err, ErrPassword)
+	second, err := f.LoginAdmin(f.ctx, "correct horse")
+	f.ok(err)
+	in := func(session string) bool {
+		ok, err := f.AdminSession(f.ctx, session)
+		f.ok(err)
+		return ok
+	}
+	if !in(first) || !in(second) || in("nonsense") {
+		t.Error("wrong sessions")
+	}
+	f.ok(f.LogoutAdmin(f.ctx, first))
+	if in(first) || !in(second) {
+		t.Error("logged out the wrong one")
+	}
+	_, err = f.ChangeAdmin(f.ctx, "wrong", "battery staple")
+	f.is(err, ErrPassword)
+	third, err := f.ChangeAdmin(f.ctx, "correct horse", "battery staple")
+	f.ok(err)
+	if in(second) || !in(third) {
+		t.Error("another browser stays logged in after a new password")
+	}
+	_, err = f.LoginAdmin(f.ctx, "correct horse")
+	f.is(err, ErrPassword)
+
+	f.now = f.now.Add(adminLife)
+	if in(third) {
+		t.Error("the admin stays logged in for ever")
+	}
+	f.ok(f.ResetAdmin(f.ctx))
+	_, err = f.CreateAdmin(f.ctx, "forgot it")
+	f.ok(err)
+	_, err = f.LoginAdmin(f.ctx, "battery staple")
+	f.is(err, ErrPassword)
 }
 
 func TestReopen(t *testing.T) {

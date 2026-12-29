@@ -31,7 +31,9 @@ func (s State) Running() bool { return s == StateQueued || s == StateSending || 
 
 // Run is one person's run.
 type Run struct {
-	ID            string
+	ID            string // empty as long as the person hasn't entered anything
+	Token         string // whose personal link leads here, empty if it was revoked
+	Link          string // the secret part of that link
 	Tag           string // the part after the + in the address answers go to
 	State         State
 	DryRun        bool
@@ -41,7 +43,7 @@ type Run struct {
 	Authorization string
 
 	CreatedAt   time.Time
-	SubmittedAt time.Time
+	SubmittedAt time.Time // the form is closed, and the details are only shown masked
 	ConfirmedAt time.Time
 	USChosenAt  time.Time
 	SignedAt    time.Time
@@ -50,21 +52,34 @@ type Run struct {
 	SentAt      time.Time // the last request went out
 	FinishedAt  time.Time // complete or cancelled
 	ReadAt      time.Time // replies were last read
+	DeletedAt   time.Time
 	Unread      bool
 	Deleting    bool
 }
 
+// Editable reports whether the person can still change their details.
+func (r *Run) Editable() bool { return r.State == StateDraft && r.SubmittedAt.IsZero() }
+
+// Unconfirmed reports whether everything is done except opening the link in
+// the confirmation email.
+func (r *Run) Unconfirmed() bool { return r.State == StateDraft && !r.SignedAt.IsZero() }
+
+// Over reports whether nothing more will happen, except the deletion.
+func (r *Run) Over() bool { return r.State == StateComplete || r.State == StateCancelled }
+
 const runColumns = `id, tag, state, dry_run, details, us, signed_name, authorization_text, created_at, submitted_at,
-	email_confirmed_at, us_chosen_at, signed_at, queued_at, started_at, sent_at, finished_at, read_at, unread, purge <> ''`
+	email_confirmed_at, us_chosen_at, signed_at, queued_at, started_at, sent_at, finished_at, read_at, deleted_at, unread, purge <> '',
+	(SELECT t.id FROM tokens t WHERE t.run_id = runs.id AND t.revoked_at IS NULL), (SELECT t.version FROM tokens t WHERE t.run_id = runs.id AND t.revoked_at IS NULL)`
 
 type scanner interface{ Scan(...any) error }
 
-func scanRun(row scanner) (*Run, error) {
+func (s *Store) scanRun(row scanner) (*Run, error) {
 	var r Run
 	var details string
-	var created, submitted, confirmed, usChosen, signed, queued, started, sent, finished, read sql.NullInt64
+	var token sql.NullString
+	var created, submitted, confirmed, usChosen, signed, queued, started, sent, finished, read, deleted, version sql.NullInt64
 	err := row.Scan(&r.ID, &r.Tag, &r.State, &r.DryRun, &details, &r.US, &r.SignedName, &r.Authorization, &created, &submitted,
-		&confirmed, &usChosen, &signed, &queued, &started, &sent, &finished, &read, &r.Unread, &r.Deleting)
+		&confirmed, &usChosen, &signed, &queued, &started, &sent, &finished, &read, &deleted, &r.Unread, &r.Deleting, &token, &version)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -77,13 +92,16 @@ func scanRun(row scanner) (*Run, error) {
 		}
 	}
 	r.CreatedAt, r.SubmittedAt, r.ConfirmedAt, r.USChosenAt, r.SignedAt = at(created), at(submitted), at(confirmed), at(usChosen), at(signed)
-	r.QueuedAt, r.StartedAt, r.SentAt, r.FinishedAt, r.ReadAt = at(queued), at(started), at(sent), at(finished), at(read)
+	r.QueuedAt, r.StartedAt, r.SentAt, r.FinishedAt, r.ReadAt, r.DeletedAt = at(queued), at(started), at(sent), at(finished), at(read), at(deleted)
+	if token.Valid {
+		r.Token, r.Link = token.String, s.link(token.String, int(version.Int64))
+	}
 	return &r, nil
 }
 
 // Run returns one run.
 func (s *Store) Run(ctx context.Context, id string) (*Run, error) {
-	return scanRun(s.db.QueryRowContext(ctx, `SELECT `+runColumns+` FROM runs WHERE id = ?`, id))
+	return s.scanRun(s.db.QueryRowContext(ctx, `SELECT `+runColumns+` FROM runs WHERE id = ?`, id))
 }
 
 // Runs returns the runs in the given states, oldest first; no state means all
@@ -103,7 +121,7 @@ func (s *Store) Runs(ctx context.Context, states ...State) ([]*Run, error) {
 	defer func() { _ = rows.Close() }()
 	var out []*Run
 	for rows.Next() {
-		r, err := scanRun(rows)
+		r, err := s.scanRun(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -120,21 +138,40 @@ func repeat(s string, n int) string {
 	return out
 }
 
-func runIn(tx *sql.Tx, id string) (*Run, error) {
-	return scanRun(tx.QueryRow(`SELECT `+runColumns+` FROM runs WHERE id = ?`, id))
+func (s *Store) runIn(tx *sql.Tx, id string) (*Run, error) {
+	return s.scanRun(tx.QueryRow(`SELECT `+runColumns+` FROM runs WHERE id = ?`, id))
 }
 
 // ---- the draft ----
 
-// SaveDetails stores the form while the person fills it in.
-func (s *Store) SaveDetails(ctx context.Context, id string, d person.Details) error {
+// SaveDetails stores the form of whoever has this token. The first time, that
+// begins their run.
+func (s *Store) SaveDetails(ctx context.Context, token string, d person.Details, dryRun bool) error {
 	doc, err := json.Marshal(d)
 	if err != nil {
 		return err
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE runs SET details = ?, active_at = ? WHERE id = ? AND state = 'draft' AND submitted_at IS NULL AND purge = ''`,
-		string(doc), s.nowMS(), id)
-	return one(res, err, ErrState)
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		var id sql.NullString
+		err := tx.QueryRow(`SELECT run_id FROM tokens WHERE id = ? AND revoked_at IS NULL`, token).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrState
+		}
+		if err != nil {
+			return err
+		}
+		if !id.Valid {
+			id.String = shortID(10)
+			if _, err := tx.Exec(`INSERT INTO runs (id, tag, state, dry_run, created_at) VALUES (?, ?, 'draft', ?, ?)`, id.String, shortID(8), dryRun, s.nowMS()); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`UPDATE tokens SET run_id = ? WHERE id = ?`, id.String, token); err != nil {
+				return err
+			}
+		}
+		return oneOf(tx, ErrState, `UPDATE runs SET details = ?, dry_run = ?, active_at = ? WHERE id = ? AND state = 'draft' AND submitted_at IS NULL AND purge = ''`,
+			string(doc), dryRun, s.nowMS(), id.String)
+	})
 }
 
 // Compose writes an email about a run. secret is the token for the link in a
@@ -150,33 +187,63 @@ const (
 	confirmationsApart = time.Minute
 )
 
-// Submit closes the form and sends the confirmation link. From here on the
-// details are only shown masked.
-func (s *Store) Submit(ctx context.Context, id string, compose Compose) error {
-	return s.tx(ctx, func(tx *sql.Tx) error {
-		r, err := runIn(tx, id)
-		if err != nil {
-			return err
-		}
-		if r.State != StateDraft || !r.SubmittedAt.IsZero() || !r.Details.Complete() {
-			return ErrState
-		}
-		if err := oneOf(tx, ErrState, `UPDATE runs SET submitted_at = ?, active_at = ?, email = ? WHERE id = ? AND purge = ''`,
-			s.nowMS(), s.nowMS(), person.NormalEmail(r.Details.Email), id); err != nil {
-			return err
-		}
-		return s.newConfirmation(tx, id, compose)
-	})
+// ChooseUS stores the answer to the question about US companies.
+func (s *Store) ChooseUS(ctx context.Context, id string, us bool) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE runs SET us = ?, us_chosen_at = ?, active_at = ? WHERE id = ? AND state = 'draft' AND signed_at IS NULL AND details <> '' AND purge = ''`,
+		us, s.nowMS(), s.nowMS(), id)
+	return one(res, err, ErrState)
 }
 
-// ChangeEmail replaces a mistyped address and confirms the new one.
-func (s *Store) ChangeEmail(ctx context.Context, id, email string, compose Compose) error {
-	return s.tx(ctx, func(tx *sql.Tx) error {
-		r, err := runIn(tx, id)
+// Sign stores the authorization, closes the form and sends the confirmation
+// link. us is the choice the signed text names; it must be the stored one.
+//
+// From here on the details are only shown masked, and dryRun is fixed for the
+// run: what was confirmed without real emails must never turn into real
+// requests.
+//
+// ErrTooMany means that the signature is stored but the link has to wait.
+func (s *Store) Sign(ctx context.Context, id, name, text string, us, dryRun bool, compose Compose) error {
+	var wait error
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		r, err := s.runIn(tx, id)
 		if err != nil {
 			return err
 		}
-		if r.State != StateDraft || r.SubmittedAt.IsZero() {
+		if !r.Details.Complete() {
+			return ErrState
+		}
+		now := s.nowMS()
+		if err := oneOf(tx, ErrState, `UPDATE runs SET submitted_at = coalesce(submitted_at, ?), signed_at = ?, signed_name = ?, authorization_text = ?, email = ?, dry_run = ?, active_at = ?
+			WHERE id = ? AND state = 'draft' AND signed_at IS NULL AND us = ? AND purge = ''`,
+			now, now, name, text, person.NormalEmail(r.Details.Email), dryRun, now, id, us); err != nil {
+			return err
+		}
+		err = s.newConfirmation(tx, id, compose)
+		if errors.Is(err, ErrTooMany) {
+			wait, err = err, nil
+		}
+		return err
+	})
+	return errors.Join(err, wait)
+}
+
+// ChangeUS replaces the choice and the authorization that names it, until
+// sending starts. A place in the queue stays the same.
+func (s *Store) ChangeUS(ctx context.Context, id, name, text string, us bool) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE runs SET us = ?, us_chosen_at = ?, signed_at = ?, signed_name = ?, authorization_text = ?
+		WHERE id = ? AND (state = 'queued' OR state = 'draft' AND signed_at IS NOT NULL) AND purge = ''`,
+		us, s.nowMS(), s.nowMS(), name, text, id)
+	return one(res, err, ErrState)
+}
+
+// ChangeEmail replaces a mistyped address and sends the link to the new one.
+func (s *Store) ChangeEmail(ctx context.Context, id, email string, compose Compose) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		r, err := s.runIn(tx, id)
+		if err != nil {
+			return err
+		}
+		if !r.Unconfirmed() {
 			return ErrState
 		}
 		r.Details.Email = email
@@ -185,7 +252,7 @@ func (s *Store) ChangeEmail(ctx context.Context, id, email string, compose Compo
 		if err != nil {
 			return err
 		}
-		if err := oneOf(tx, ErrState, `UPDATE runs SET details = ?, email = ?, email_confirmed_at = NULL, active_at = ? WHERE id = ? AND purge = ''`,
+		if err := oneOf(tx, ErrState, `UPDATE runs SET details = ?, email = ?, active_at = ? WHERE id = ? AND purge = ''`,
 			string(doc), person.NormalEmail(email), s.nowMS(), id); err != nil {
 			return err
 		}
@@ -196,11 +263,11 @@ func (s *Store) ChangeEmail(ctx context.Context, id, email string, compose Compo
 // ResendConfirmation sends a new link; the old one stops working.
 func (s *Store) ResendConfirmation(ctx context.Context, id string, compose Compose) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
-		r, err := runIn(tx, id)
+		r, err := s.runIn(tx, id)
 		if err != nil {
 			return err
 		}
-		if r.State != StateDraft || r.SubmittedAt.IsZero() || !r.ConfirmedAt.IsZero() || r.Deleting {
+		if !r.Unconfirmed() || r.Deleting {
 			return ErrState
 		}
 		return s.newConfirmation(tx, id, compose)
@@ -208,7 +275,7 @@ func (s *Store) ResendConfirmation(ctx context.Context, id string, compose Compo
 }
 
 func (s *Store) newConfirmation(tx *sql.Tx, id string, compose Compose) error {
-	r, err := runIn(tx, id)
+	r, err := s.runIn(tx, id)
 	if err != nil {
 		return err
 	}
@@ -237,12 +304,12 @@ func (s *Store) newConfirmation(tx *sql.Tx, id string, compose Compose) error {
 	return s.enqueue(tx, r, KindConfirm, r.Details.Email, compose(r, secret))
 }
 
-// StartOver empties the form, for mistakes other than the email address. The
-// details can't be shown again for correcting, because they are masked.
+// StartOver empties the form. The details can't be shown again for correcting,
+// because they are masked.
 func (s *Store) StartOver(ctx context.Context, id string) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
-		if err := oneOf(tx, ErrState, `UPDATE runs SET details = '', email = '', submitted_at = NULL, email_confirmed_at = NULL, us = 0, us_chosen_at = NULL, active_at = ?
-			WHERE id = ? AND state = 'draft' AND purge = ''`, s.nowMS(), id); err != nil {
+		if err := oneOf(tx, ErrState, `UPDATE runs SET details = '', email = '', submitted_at = NULL, us = 0, us_chosen_at = NULL, signed_at = NULL, signed_name = '',
+			authorization_text = '', active_at = ? WHERE id = ? AND state = 'draft' AND purge = ''`, s.nowMS(), id); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`DELETE FROM confirmations WHERE run_id = ?`, id); err != nil {
@@ -253,17 +320,45 @@ func (s *Store) StartOver(ctx context.Context, id string) error {
 	})
 }
 
+// StartForReal turns a test run that is over into the draft of a real one,
+// with the same details. The person still has to sign and to confirm their
+// address, because nothing of the test run counts for that.
+func (s *Store) StartForReal(ctx context.Context, id string) error {
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		r, err := s.runIn(tx, id)
+		if err != nil {
+			return err
+		}
+		if !r.DryRun || !r.Over() || r.Deleting || !r.Details.Complete() {
+			return ErrState
+		}
+		next := shortID(10)
+		if _, err := tx.Exec(`INSERT INTO runs (id, tag, state, dry_run, created_at, active_at, submitted_at, details) SELECT ?, ?, 'draft', 0, ?, ?, ?, details FROM runs WHERE id = ?`,
+			next, shortID(8), s.nowMS(), s.nowMS(), s.nowMS(), id); err != nil {
+			return err
+		}
+		if err := oneOf(tx, ErrState, `UPDATE tokens SET run_id = ? WHERE run_id = ? AND revoked_at IS NULL`, next, id); err != nil {
+			return err
+		}
+		return s.empty(tx, r)
+	})
+	if err != nil {
+		return err
+	}
+	return s.Scrub(ctx)
+}
+
 // Confirmation returns the run a link belongs to, without confirming it.
 // Mail programs and virus scanners open links on their own, so opening it
 // must not be enough.
 func (s *Store) Confirmation(ctx context.Context, secret string) (*Run, error) {
-	return scanRun(s.db.QueryRowContext(ctx, `SELECT `+runColumns+` FROM runs WHERE id = (
+	return s.scanRun(s.db.QueryRowContext(ctx, `SELECT `+runColumns+` FROM runs WHERE id = (
 		SELECT c.run_id FROM confirmations c JOIN runs r ON r.id = c.run_id AND r.email = c.email AND r.purge = ''
 		WHERE c.hash = ? AND c.expires_at > ?)`, s.hash("confirmation", secret), s.nowMS()))
 }
 
-// ConfirmEmail marks the address as belonging to the person. Doing it twice
-// is fine.
+// ConfirmEmail marks the address as belonging to the person and puts them in
+// the queue. Doing it twice is fine.
 func (s *Store) ConfirmEmail(ctx context.Context, secret string) (*Run, error) {
 	var r *Run
 	err := s.tx(ctx, func(tx *sql.Tx) error {
@@ -276,65 +371,35 @@ func (s *Store) ConfirmEmail(ctx context.Context, secret string) (*Run, error) {
 		if err != nil {
 			return err
 		}
-		if err := emailFree(tx, id, email); err != nil {
+		if r, err = s.runIn(tx, id); err != nil || !r.ConfirmedAt.IsZero() {
 			return err
 		}
-		if err := oneOf(tx, ErrNotFound, `UPDATE runs SET email_confirmed_at = coalesce(email_confirmed_at, ?), active_at = ? WHERE id = ? AND email = ? AND purge = ''`,
-			s.nowMS(), s.nowMS(), id, email); err != nil {
+		if err := emailFree(tx, r, email); err != nil {
 			return err
 		}
-		r, err = runIn(tx, id)
+		now := s.nowMS()
+		if err := oneOf(tx, ErrNotFound, `UPDATE runs SET state = 'queued', email_confirmed_at = ?, queued_at = ?, active_at = ?
+			WHERE id = ? AND email = ? AND state = 'draft' AND signed_at IS NOT NULL AND purge = ''`, now, now, now, id, email); err != nil {
+			return err
+		}
+		r, err = s.runIn(tx, id)
 		return err
 	})
-	return r, err
+	if err != nil {
+		return nil, err
+	}
+	return r, nil
 }
 
 // emailFree makes sure nobody runs twice at the same time. Two runs would add
 // up to more than the daily limit and write to every broker twice.
-func emailFree(tx *sql.Tx, id, email string) error {
+func emailFree(tx *sql.Tx, r *Run, email string) error {
 	var busy bool
-	err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM runs WHERE email = ? AND id <> ? AND state IN ('queued','sending','waiting'))`, email, id).Scan(&busy)
+	err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM runs WHERE email = ? AND id <> ? AND dry_run = ? AND state IN ('queued','sending','waiting'))`, email, r.ID, r.DryRun).Scan(&busy)
 	if err == nil && busy {
 		return ErrEmailBusy
 	}
 	return err
-}
-
-// ChooseUS stores the answer to the question about US companies.
-func (s *Store) ChooseUS(ctx context.Context, id string, us bool) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE runs SET us = ?, us_chosen_at = ?, active_at = ? WHERE id = ? AND state = 'draft' AND email_confirmed_at IS NOT NULL AND purge = ''`,
-		us, s.nowMS(), s.nowMS(), id)
-	return one(res, err, ErrState)
-}
-
-// Sign stores the authorization and puts the person in the queue. us is the
-// choice the signed text names; it must be the stored one.
-func (s *Store) Sign(ctx context.Context, id, name, text string, us bool) error {
-	return s.tx(ctx, func(tx *sql.Tx) error {
-		r, err := runIn(tx, id)
-		if err != nil {
-			return err
-		}
-		if err := emailFree(tx, id, person.NormalEmail(r.Details.Email)); err != nil {
-			return err
-		}
-		now := s.nowMS()
-		if err := oneOf(tx, ErrState, `UPDATE runs SET state = 'queued', queued_at = ?, active_at = ?, signed_at = ?, signed_name = ?, authorization_text = ?
-			WHERE id = ? AND state = 'draft' AND submitted_at IS NOT NULL AND email_confirmed_at IS NOT NULL AND us = ? AND purge = ''`,
-			now, now, now, name, text, id, us); err != nil {
-			return err
-		}
-		_, err = tx.Exec(`DELETE FROM confirmations WHERE run_id = ?`, id)
-		return err
-	})
-}
-
-// ChangeUS replaces the choice and the authorization that names it while the
-// person is still waiting in the queue. Their place stays the same.
-func (s *Store) ChangeUS(ctx context.Context, id, name, text string, us bool) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE runs SET us = ?, us_chosen_at = ?, signed_at = ?, signed_name = ?, authorization_text = ? WHERE id = ? AND state = 'queued' AND purge = ''`,
-		us, s.nowMS(), s.nowMS(), name, text, id)
-	return one(res, err, ErrState)
 }
 
 // ---- the end ----
@@ -369,44 +434,71 @@ type Purge struct {
 // details, the login and the texts are gone when this returns. Files and
 // emails take the worker a moment; until then only what is needed to find the
 // emails is kept.
+//
+// The personal link goes on working, without saying whose it was: it tells
+// that everything is deleted.
 func (s *Store) Delete(ctx context.Context, id string) error {
+	return s.delete(ctx, id, `DELETE FROM sessions WHERE token_id IN (SELECT id FROM tokens WHERE run_id = ?)`,
+		`DELETE FROM tokens WHERE run_id = ? AND revoked_at IS NOT NULL`, `UPDATE tokens SET label = '' WHERE run_id = ?`)
+}
+
+// Expire deletes a run whose time is up. If it was a form that nobody
+// finished, the person can begin again with the same link.
+func (s *Store) Expire(ctx context.Context, id string) error {
+	r, err := s.Run(ctx, id)
+	if err != nil {
+		return err
+	}
+	if r.State != StateDraft {
+		return s.Delete(ctx, id)
+	}
+	return s.delete(ctx, id, `UPDATE tokens SET run_id = NULL WHERE run_id = ?`)
+}
+
+func (s *Store) delete(ctx context.Context, id string, links ...string) error {
 	err := s.tx(ctx, func(tx *sql.Tx) error {
-		r, err := runIn(tx, id)
+		r, err := s.runIn(tx, id)
 		if err != nil {
 			return err
 		}
 		if r.State == StateDeleted || r.Deleting {
 			return ErrState
 		}
-		p := Purge{Emails: r.Details.Emails(), Name: r.Details.FullName()}
-		if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM outbox WHERE run_id = ? AND simulated = 0 AND (tries > 0 OR sent_at IS NOT NULL))
-			OR EXISTS (SELECT 1 FROM contacts WHERE run_id = ?)`, id, id).Scan(&p.Mailed); err != nil {
-			return err
-		}
-		doc, err := json.Marshal(p)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`UPDATE runs SET state = 'cancelled', finished_at = coalesce(finished_at, ?), purge = ?, details = '', email = '',
-			signed_name = '', authorization_text = '', unread = 0 WHERE id = ?`, s.nowMS(), string(doc), id); err != nil {
-			return err
-		}
-		for _, q := range []string{
-			`DELETE FROM sessions WHERE token_id IN (SELECT id FROM tokens WHERE run_id = ?)`,
-			`DELETE FROM tokens WHERE run_id = ?`,
-			`DELETE FROM confirmations WHERE run_id = ?`,
-			`DELETE FROM outbox WHERE run_id = ?`,
-		} {
+		for _, q := range links {
 			if _, err := tx.Exec(q, id); err != nil {
 				return err
 			}
 		}
-		return nil
+		return s.empty(tx, r)
 	})
 	if err != nil {
 		return err
 	}
 	return s.Scrub(ctx)
+}
+
+// empty removes everything about a run from the database, except for what the
+// worker needs to find the files and emails.
+func (s *Store) empty(tx *sql.Tx, r *Run) error {
+	p := Purge{Emails: r.Details.Emails(), Name: r.Details.FullName()}
+	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM outbox WHERE run_id = ? AND simulated = 0 AND (tries > 0 OR sent_at IS NOT NULL))
+		OR EXISTS (SELECT 1 FROM contacts WHERE run_id = ?)`, r.ID, r.ID).Scan(&p.Mailed); err != nil {
+		return err
+	}
+	doc, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE runs SET state = 'cancelled', finished_at = coalesce(finished_at, ?), purge = ?, details = '', email = '',
+		signed_name = '', authorization_text = '', unread = 0 WHERE id = ?`, s.nowMS(), string(doc), r.ID); err != nil {
+		return err
+	}
+	for _, q := range []string{`DELETE FROM confirmations WHERE run_id = ?`, `DELETE FROM outbox WHERE run_id = ?`} {
+		if _, err := tx.Exec(q, r.ID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Purges lists the deletions that aren't finished.
@@ -493,8 +585,9 @@ func (s *Store) Tidy(ctx context.Context) error {
 			before time.Time
 		}{
 			{`DELETE FROM sessions WHERE expires_at <= ?`, now},
+			{`DELETE FROM admin_sessions WHERE expires_at <= ?`, now},
 			{`DELETE FROM confirmations WHERE expires_at <= ?`, now},
-			{`DELETE FROM tokens WHERE run_id IS NULL AND coalesce(revoked_at, expires_at) <= ?`, now.Add(-30 * 24 * time.Hour)},
+			{`DELETE FROM tokens WHERE run_id IS NULL AND revoked_at <= ?`, now.Add(-30 * 24 * time.Hour)},
 			{`UPDATE contacts SET person = NULL WHERE person IS NOT NULL AND finished_at <= ?`, now.Add(-24 * time.Hour)},
 			{`DELETE FROM contacts WHERE run_id IS NULL AND finished_at <= ?`, now.Add(-ContactMemory)},
 			{`DELETE FROM outbox WHERE run_id IS NULL AND sent_at <= ?`, now.Add(-30 * 24 * time.Hour)},
