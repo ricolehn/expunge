@@ -8,6 +8,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // Details is everything that is sent to the brokers. There are no fields for
@@ -139,7 +141,8 @@ func (d Details) Complete() bool {
 }
 
 // squash removes control characters and line breaks and joins runs of spaces.
-// None of the fields may add lines to a letter or an email header.
+// None of the fields may add lines to a letter or an email header. Accented
+// letters get one fixed spelling, because devices disagree about them.
 func squash(s string) string {
 	s = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) || unicode.In(r, unicode.Zl, unicode.Zp) {
@@ -149,7 +152,7 @@ func squash(s string) string {
 			return -1
 		}
 		return r
-	}, s)
+	}, norm.NFC.String(s))
 	return strings.Join(strings.Fields(s), " ")
 }
 
@@ -161,8 +164,11 @@ func CheckEmail(addr, shared string) string {
 	if err != nil || a.Address != addr || len(addr) > 254 || strings.ContainsAny(addr, " ,;<>\"()") {
 		return wrong
 	}
+	if strings.ContainsFunc(addr, func(r rune) bool { return r > unicode.MaxASCII }) {
+		return "Please use an address without special letters like ü. Many companies can't answer to those."
+	}
 	local, domain, _ := strings.Cut(addr, "@")
-	if local == "" || !strings.Contains(strings.Trim(domain, "."), ".") || strings.ContainsFunc(addr, func(r rune) bool { return r > unicode.MaxASCII }) {
+	if local == "" || !strings.Contains(strings.Trim(domain, "."), ".") {
 		return wrong
 	}
 	if sharedLocal, sharedDomain, ok := strings.Cut(shared, "@"); ok {

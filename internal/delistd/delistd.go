@@ -308,7 +308,7 @@ func (p *Program) env() []string {
 	return env
 }
 
-// Version returns what `delistd --version` prints.
+// Version returns the first line that `delistd --version` prints.
 func (p *Program) Version(ctx context.Context) (string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -317,5 +317,6 @@ func (p *Program) Version(ctx context.Context) (string, error) {
 	cmd := exec.CommandContext(ctx, p.Path, "--version")
 	cmd.Env = p.env()
 	out, err := cmd.Output()
-	return strings.TrimSpace(string(out)), err
+	line, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
+	return line, err
 }

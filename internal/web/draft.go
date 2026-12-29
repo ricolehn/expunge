@@ -53,26 +53,34 @@ func (s *Server) here(w http.ResponseWriter, r *http.Request, run *store.Run, fi
 	return fits
 }
 
-// step is one of the dots above the form.
+// step is one of the dots above a page.
 type step struct {
 	Name          string
 	Done, Current bool
 }
 
-func (s *Server) steps(run *store.Run) []step {
-	if run.State != store.StateDraft {
+// steps are the dots above the pages up to the signature, and nothing on
+// other pages.
+func (s *Server) steps(run *store.Run, page string) []step {
+	names := []string{"Details", "Email", "Sign"}
+	at := map[string]int{"details": 0, "check": 0, "email": 1, "sign": 2}
+	if s.Config.OfferUS {
+		names = []string{"Details", "Email", "US companies", "Sign"}
+		at["us"], at["sign"] = 2, 3
+	}
+	now, ok := at[page]
+	if !ok || run.State != store.StateDraft {
 		return nil
 	}
-	steps := []step{{Name: "Details"}, {Name: "Email"}}
-	if s.Config.OfferUS {
-		steps = append(steps, step{Name: "US companies"})
+	return dots(names, now)
+}
+
+func dots(names []string, now int) []step {
+	var out []step
+	for i, name := range names {
+		out = append(out, step{Name: name, Done: i < now, Current: i == now})
 	}
-	steps = append(steps, step{Name: "Authorization"})
-	at := map[string]int{"/email": 1, "/us": 2, "/sign": len(steps) - 1}[s.place(run)]
-	for i := range steps {
-		steps[i].Done, steps[i].Current = i < at, i == at
-	}
-	return steps
+	return out
 }
 
 // ---- how many companies ----
@@ -91,12 +99,19 @@ func (s *Server) count(country string) (always, us int) {
 }
 
 // reach says in words how many companies there are for all countries together.
-type reach struct{ Always, US, Longer string }
+type reach struct {
+	Always, US, Longer string
+	Most               int // companies for one person
+}
 
 func (s *Server) reach() reach {
 	var always, us, longer span
+	most := 0
 	for _, c := range person.Countries {
 		a, u := s.count(c.Code)
+		if most = max(most, a); s.Config.OfferUS {
+			most = max(most, a+u)
+		}
 		always.add(a)
 		us.add(u)
 		longer.add(mail.SendingDays(s.Config, a+u) - mail.SendingDays(s.Config, a))
@@ -107,7 +122,7 @@ func (s *Server) reach() reach {
 	} else {
 		days += " days"
 	}
-	return reach{Always: always.about(5), US: us.about(50), Longer: days}
+	return reach{Always: always.about(5), US: us.about(50), Longer: days, Most: most}
 }
 
 type span struct {
@@ -197,7 +212,7 @@ func (s *Server) renderDetails(w http.ResponseWriter, r *http.Request, run *stor
 		names = append(names, string(st))
 	}
 	names = append(names, checkStep)
-	v := detailsView{Step: name, Of: len(names), D: run.Details, Bad: bad, Countries: person.Countries, CountryName: person.CountryName(run.Details.Country), Reach: s.reach()}
+	v := detailsView{Step: name, Of: len(names), D: run.Details, Bad: bad, Countries: person.Countries, CountryName: person.CountryName(run.Details.Country), Reach: s.overall}
 	for i, n := range names {
 		if n == name {
 			v.Number = i + 1
@@ -212,7 +227,7 @@ func (s *Server) renderDetails(w http.ResponseWriter, r *http.Request, run *stor
 	if r.URL.Query().Get("then") == checkStep {
 		v.Back, v.Query = "/details/check", "?then=check"
 	}
-	v.WhyTitle, v.WhyText = mail.Why(s.Config)
+	v.WhyTitle, v.WhyText = mail.Why(s.Config, v.Reach.Most)
 	if name == checkStep {
 		return s.render(w, r, status, "check", "Check your details", run, v)
 	}
@@ -378,13 +393,12 @@ func (s *Server) confirmed(w http.ResponseWriter, r *http.Request, run *store.Ru
 // ---- US companies ----
 
 type usView struct {
-	Reach     reach
-	Country   string
-	Always    int
-	US        int
-	Chosen    bool
-	Queued    bool
-	Signature signature
+	Reach   reach
+	Country string
+	Always  int
+	US      int
+	Chosen  bool
+	Queued  bool
 }
 
 // mayChooseUS says when the choice is open: from the confirmed address until
@@ -394,16 +408,12 @@ func (s *Server) mayChooseUS(run *store.Run) bool {
 }
 
 func (s *Server) showUS(w http.ResponseWriter, r *http.Request, run *store.Run) error {
-	return s.renderUS(w, r, run, http.StatusOK, run.US, signature{})
-}
-
-func (s *Server) renderUS(w http.ResponseWriter, r *http.Request, run *store.Run, status int, chosen bool, sig signature) error {
 	if !s.here(w, r, run, s.mayChooseUS(run)) {
 		return nil
 	}
-	v := usView{Reach: s.reach(), Country: person.CountryName(run.Details.Country), Chosen: chosen, Queued: run.State == store.StateQueued, Signature: sig}
+	v := usView{Reach: s.overall, Country: person.CountryName(run.Details.Country), Chosen: run.US, Queued: run.State == store.StateQueued}
 	v.Always, v.US = s.count(run.Details.Country)
-	return s.render(w, r, status, "us", "Also contact US companies?", run, v)
+	return s.render(w, r, http.StatusOK, "us", "Also contact US companies?", run, v)
 }
 
 func (s *Server) chooseUS(w http.ResponseWriter, r *http.Request, run *store.Run) error {
@@ -411,24 +421,24 @@ func (s *Server) chooseUS(w http.ResponseWriter, r *http.Request, run *store.Run
 		return nil
 	}
 	us := r.PostFormValue("us") == "yes"
-	if run.State == store.StateDraft {
-		if err := s.Store.ChooseUS(r.Context(), run.ID, us); err != nil {
-			return err
-		}
-		http.Redirect(w, r, "/sign", http.StatusSeeOther)
+	if run.State == store.StateQueued {
+		// The signed authorization names the choice, so a new choice only
+		// counts with a new signature.
+		http.Redirect(w, r, "/sign?us="+yesNo(us), http.StatusSeeOther)
 		return nil
 	}
-	// The signed authorization names the choice, so a new one needs a new
-	// signature.
-	sig := readSignature(r, run)
-	if sig.Bad() {
-		return s.renderUS(w, r, run, http.StatusUnprocessableEntity, us, sig)
-	}
-	if err := s.Store.ChangeUS(r.Context(), run.ID, sig.Name, strings.Join(s.authorization(run, us), "\n"), us); err != nil {
+	if err := s.Store.ChooseUS(r.Context(), run.ID, us); err != nil {
 		return err
 	}
-	http.Redirect(w, r, "/status", http.StatusSeeOther)
+	http.Redirect(w, r, "/sign", http.StatusSeeOther)
 	return nil
+}
+
+func yesNo(yes bool) string {
+	if yes {
+		return "yes"
+	}
+	return "no"
 }
 
 // ---- authorization ----
@@ -495,8 +505,8 @@ type signView struct {
 	Text      []string
 	US        bool
 	Offered   bool
+	Queued    bool // a new authorization for somebody who is already waiting
 	Companies int
-	Days      int
 	Signature signature
 	WhyTitle  string
 	WhyText   string
@@ -504,24 +514,33 @@ type signView struct {
 	Letter    string
 }
 
-func (s *Server) showSign(w http.ResponseWriter, r *http.Request, run *store.Run) error {
-	return s.renderSign(w, r, run, http.StatusOK, signature{})
+// maySign says when there is something to sign: at the end of the form, or
+// while waiting in the queue if the choice about US companies changes.
+func (s *Server) maySign(run *store.Run, us bool) bool {
+	return s.place(run) == "/sign" || run.State == store.StateQueued && s.mayChooseUS(run) && us != run.US
 }
 
-func (s *Server) renderSign(w http.ResponseWriter, r *http.Request, run *store.Run, status int, sig signature) error {
-	if !s.here(w, r, run, s.place(run) == "/sign") {
+func (s *Server) showSign(w http.ResponseWriter, r *http.Request, run *store.Run) error {
+	us := run.US
+	if run.State == store.StateQueued && r.URL.Query().Has("us") {
+		us = r.URL.Query().Get("us") == "yes"
+	}
+	if !s.here(w, r, run, s.maySign(run, us)) {
 		return nil
 	}
-	v := signView{Text: s.authorization(run, run.US), US: run.US, Offered: s.Config.OfferUS, Signature: sig}
+	return s.renderSign(w, r, run, http.StatusOK, us, signature{})
+}
+
+func (s *Server) renderSign(w http.ResponseWriter, r *http.Request, run *store.Run, status int, us bool, sig signature) error {
+	v := signView{Text: s.authorization(run, us), US: us, Offered: s.Config.OfferUS, Queued: run.State == store.StateQueued, Signature: sig}
 	always, american := s.count(run.Details.Country)
-	if v.Companies = always; run.US {
+	if v.Companies = always; us {
 		v.Companies += american
 	}
 	if v.Companies == 0 {
 		return s.message(w, r, http.StatusOK, "There is no company to contact", "With the current settings, no company on the list accepts emails from people in your country. Please tell the person who runs this site.")
 	}
-	v.Days = mail.SendingDays(s.Config, v.Companies)
-	v.WhyTitle, v.WhyText = mail.Why(s.Config)
+	v.WhyTitle, v.WhyText = mail.Why(s.Config, v.Companies)
 	var err error
 	if v.Subject, v.Letter, err = (letter.Letter{Country: run.Details.Country, Tag: run.Tag, SignedAt: s.now()}).Show(run.Details.Masked(), s.Config.Mail.PlusAddress(run.Tag), "Example Company"); err != nil {
 		return err
@@ -530,17 +549,21 @@ func (s *Server) renderSign(w http.ResponseWriter, r *http.Request, run *store.R
 }
 
 func (s *Server) sign(w http.ResponseWriter, r *http.Request, run *store.Run) error {
-	if !s.here(w, r, run, s.place(run) == "/sign") {
+	// The page names a choice about US companies. If it was changed in another
+	// tab since then, the store refuses this signature.
+	us := r.PostFormValue("us") == "yes"
+	if !s.here(w, r, run, s.maySign(run, us)) {
 		return nil
 	}
 	sig := readSignature(r, run)
 	if sig.Bad() {
-		return s.renderSign(w, r, run, http.StatusUnprocessableEntity, sig)
+		return s.renderSign(w, r, run, http.StatusUnprocessableEntity, us, sig)
 	}
-	// The page names a choice about US companies. If it was changed in another
-	// tab, this signature is for the wrong text.
-	us := r.PostFormValue("us") == "yes"
-	err := s.Store.Sign(r.Context(), run.ID, sig.Name, strings.Join(s.authorization(run, us), "\n"), us)
+	save := s.Store.Sign
+	if run.State == store.StateQueued {
+		save = s.Store.ChangeUS
+	}
+	err := save(r.Context(), run.ID, sig.Name, strings.Join(s.authorization(run, us), "\n"), us)
 	if errors.Is(err, store.ErrEmailBusy) {
 		return s.busy(w, r)
 	}

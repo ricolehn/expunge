@@ -11,15 +11,20 @@ import (
 	"github.com/ricolehn/expunge/internal/store"
 )
 
-// Why explains the long wait. It is shown before a run starts, on the status
-// page and in the "started" email.
-func Why(c *config.Config) (title, text string) {
-	days := int(c.ReplyWait.Hours() / 24)
-	weeks := max(1, (days+4+3)/7) // with about four days of sending, rounded
+// Why explains the long wait to somebody for whom that many companies are
+// contacted. It is shown before a run starts, on the status page and in the
+// "started" email.
+func Why(c *config.Config, companies int) (title, text string) {
+	wait, sending := int(c.ReplyWait.Hours()/24), SendingDays(c, companies)
+	weeks := max(1, int(math.Round(float64(wait+max(4, sending))/7)))
+	takes := "two to five days"
+	if sending > 5 { // while the daily limit is still low
+		takes = fmt.Sprintf("up to %d days", sending)
+	}
 	title = fmt.Sprintf("Why does this take about %d weeks?", weeks)
-	text = fmt.Sprintf("Sending your requests takes two to five days. After that, companies legally have one month to answer, and some reply late. "+
+	text = fmt.Sprintf("Sending your requests takes %s. After that, companies legally have one month to answer, and some reply late. "+
 		"We wait %d days so your summary shows real results instead of a long list of open requests. You don't need to do anything in the meantime. "+
-		"You'll get an email when your summary is ready.", days)
+		"You'll get an email when your summary is ready.", takes, wait)
 	return title, text
 }
 
@@ -106,7 +111,7 @@ func (w Writer) Started(r *store.Run, total, us int, now time.Time) store.Messag
 	} else {
 		d.p("Your choice about US companies: no. Only European and worldwide companies are contacted.")
 	}
-	title, text := Why(w.Config)
+	title, text := Why(w.Config, total)
 	d.h(title)
 	d.p("%s", text)
 	d.p("Your summary will probably come around %s.", Date(Expected(w.Config, r, total, now)))

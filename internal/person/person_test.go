@@ -50,6 +50,7 @@ func TestMergeRefuses(t *testing.T) {
 		{StepContact, Details{}, "email"},
 		{StepContact, Details{Email: "zoe"}, "email"},
 		{StepContact, Details{Email: "zoe@localhost"}, "email"},
+		{StepContact, Details{Email: "zoe@zoë.example"}, "email"},
 		{StepContact, Details{Email: "Zoe <zoe@private.example>"}, "email"},
 		{StepContact, Details{Email: "ourexpunge@gmail.com"}, "email"},
 		{StepContact, Details{Email: "OurExpunge+x@gmail.com"}, "email"},
@@ -94,6 +95,9 @@ func TestMasked(t *testing.T) {
 func TestSameName(t *testing.T) {
 	if !SameName("  zoë  MÜLLER-łukasz ", "Zoë Müller-Łukasz") {
 		t.Error("spelling with other case and spaces is refused")
+	}
+	if !SameName("Zoe\u0308 Mu\u0308ller", "Zoë Müller") {
+		t.Error("the same letters from another keyboard are refused")
 	}
 	if SameName("Zoe Muller", "Zoë Müller") || SameName("", "Zoë") {
 		t.Error("a different name is accepted")

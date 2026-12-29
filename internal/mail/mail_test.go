@@ -66,10 +66,22 @@ const (
 )
 
 func TestWhy(t *testing.T) {
-	if title, text := Why(&config.Config{ReplyWait: 45 * 24 * time.Hour}); title != why || text != whyLong {
+	c := &config.Config{ReplyWait: 45 * 24 * time.Hour, DailyPerUser: 200, DailyTotal: 400, MaxActive: 2}
+	for _, companies := range []int{214, 822} { // the fewest without and the most with US companies
+		if title, text := Why(c, companies); title != why || text != whyLong {
+			t.Errorf("%s\n%s", title, text)
+		}
+	}
+	c.DailyTotal = 50 // the first week
+	if title, text := Why(c, 231); title != "Why does this take about 8 weeks?" || !strings.HasPrefix(text, "Sending your requests takes up to 10 days.") {
 		t.Errorf("%s\n%s", title, text)
 	}
-	if title, text := Why(&config.Config{ReplyWait: 60 * 24 * time.Hour}); !strings.Contains(title, "about 9 weeks") || !strings.Contains(text, "We wait 60 days") {
+	c.MaxActive = 1
+	if title, text := Why(c, 231); title != why || text != whyLong {
+		t.Errorf("%s\n%s", title, text)
+	}
+	c.ReplyWait = 60 * 24 * time.Hour
+	if title, text := Why(c, 231); title != "Why does this take about 9 weeks?" || !strings.Contains(text, "We wait 60 days") {
 		t.Errorf("%s\n%s", title, text)
 	}
 }

@@ -69,7 +69,6 @@ type statusView struct {
 	Expected  time.Time
 	Paused    time.Time
 	Numbers   []line
-	Contacted int
 	US        bool
 	CanChange bool
 	WhyTitle  string
@@ -95,8 +94,7 @@ func (s *Server) showStatus(w http.ResponseWriter, r *http.Request, run *store.R
 	if err != nil {
 		return err
 	}
-	v := statusView{State: string(run.State), US: run.US, CanChange: s.mayChooseUS(run), Contacted: sum.All.Total}
-	v.WhyTitle, v.WhyText = mail.Why(s.Config)
+	v := statusView{State: string(run.State), US: run.US, CanChange: s.mayChooseUS(run)}
 	left := sum.Planned
 	at := 0
 	switch run.State {
@@ -138,10 +136,9 @@ func (s *Server) showStatus(w http.ResponseWriter, r *http.Request, run *store.R
 		v.Removed = run.FinishedAt.Add(s.Config.DeleteAfter)
 	}
 	if run.State != store.StateCancelled {
+		v.WhyTitle, v.WhyText = mail.Why(s.Config, sum.All.Total+left)
 		v.Expected = mail.Expected(s.Config, run, left, s.now())
-		for i, name := range []string{"Queue", "Sending", "Waiting", "Summary"} {
-			v.Phases = append(v.Phases, step{Name: name, Done: i < at, Current: i == at})
-		}
+		v.Phases = dots([]string{"Queue", "Sending", "Waiting", "Summary"}, at)
 	}
 	if sum.All.Total > 0 && run.State != store.StateCancelled {
 		v.Numbers = lines(sum.All, true)
@@ -170,16 +167,19 @@ func (s *Server) shown(ctx context.Context, run *store.Run) ([]store.Mail, error
 	return s.Store.ShownMail(ctx, run.ID)
 }
 
-type section struct {
+// region has the results of one part of the companies.
+type region struct {
 	Title string
 	Total int
 	Lines []line
+	Items []results.Item // all of them
+	Links bool
 }
 
 type resultView struct {
 	Total    int
 	Lines    []line
-	Regions  []section // Europe and US apart, if there are US companies
+	Regions  []region // Europe and the US apart, if there are US companies
 	Reported string
 	Removed  time.Time
 	Mails    []store.Mail
@@ -194,8 +194,11 @@ func (s *Server) showResult(w http.ResponseWriter, r *http.Request, run *store.R
 		return err
 	}
 	v := resultView{Total: sum.All.Total, Lines: lines(sum.All, false), Reported: mail.ReportedNote, Removed: run.FinishedAt.Add(s.Config.DeleteAfter)}
+	if sum.US.Total > 0 || run.DryRun {
+		v.Regions = append(v.Regions, region{Title: "European and worldwide companies", Total: sum.Europe.Total, Lines: lines(sum.Europe, false), Items: sum.Europe.All()})
+	}
 	if sum.US.Total > 0 {
-		v.Regions = []section{{"European and worldwide companies", sum.Europe.Total, lines(sum.Europe, false)}, {"US companies", sum.US.Total, lines(sum.US, false)}}
+		v.Regions = append(v.Regions, region{Title: "US companies", Total: sum.US.Total, Lines: lines(sum.US, false), Items: sum.US.All()})
 	}
 	if v.Mails, err = s.shown(r.Context(), run); err != nil {
 		return err
@@ -307,7 +310,7 @@ func (s *Server) privacy(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		run = nil
 	}
-	v := privacyView{Provider: "Google (Gmail)", OfferUS: s.Config.OfferUS, KeepDays: int(s.Config.DeleteAfter / day), MemoryDays: int(store.ContactMemory / day), Reach: s.reach()}
+	v := privacyView{Provider: "Google (Gmail)", OfferUS: s.Config.OfferUS, KeepDays: int(s.Config.DeleteAfter / day), MemoryDays: int(store.ContactMemory / day), Reach: s.overall}
 	if !strings.HasSuffix(s.Config.Mail.SMTPHost, ".gmail.com") {
 		v.Provider = "the email provider at " + s.Config.Mail.SMTPHost
 	}

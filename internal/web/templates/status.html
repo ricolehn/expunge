@@ -14,7 +14,7 @@
 <dl class="facts">
 {{if not .Expected.IsZero}}<div><dt>Summary expected</dt><dd>around {{date .Expected}}</dd></div>{{end}}
 {{if not .Removed.IsZero}}<div><dt>Your data is deleted</dt><dd>on {{date .Removed}}</dd></div>{{end}}
-<div><dt>US companies</dt><dd>{{if .US}}included{{else}}not included{{end}}{{if .CanChange}} · <a href="/us">Change</a>{{end}}</dd></div>
+{{if ne .State "cancelled"}}<div><dt>US companies</dt><dd>{{if .US}}included{{else}}not included{{end}}{{if .CanChange}} · <a href="/us">Change<span class="hidden"> the choice about US companies</span></a>{{end}}</dd></div>{{end}}
 </dl>
 </div>
 {{end}}

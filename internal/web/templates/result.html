@@ -1,32 +1,30 @@
 {{define "main"}}{{$run := .Run}}{{with .Data}}
 <h1>Your results</h1>
 {{if $run.DryRun}}
-<p class="lead">This was a test run. No company was contacted. With real emails, Expunge would have written to {{num .Total}} companies.</p>
+<p class="lead">This was a test run. No company was contacted. With real emails, Expunge would have written to {{num .Total}} companies:</p>
+{{range .Regions}}
+<details>
+<summary><span>{{.Title}}</span><strong class="count">{{num .Total}}</strong></summary>
+{{template "companies" .}}
+</details>
+{{end}}
 {{else}}
 <p class="lead">Your run started on {{date $run.StartedAt}} and ended on {{date $run.FinishedAt}}.</p>
 <section class="card">
 <p class="total"><span>Brokers contacted</span><strong>{{num .Total}}</strong></p>
-{{template "numbers" .Lines}}
-<p class="small">{{.Reported}} Many companies never answer, so a high number of “No response” is normal.</p>
+{{if .Regions}}{{template "numbers" .Lines}}{{else}}{{template "groups" .Lines}}{{end}}
+<p class="small gap">{{.Reported}} Many companies never answer, so a high number of “No response” is normal.</p>
 </section>
-{{end}}
-{{if .Regions}}
 {{range .Regions}}
-<section>
-<h2>{{.Title}}</h2>
-{{if not $run.DryRun}}<div class="card"><p class="total"><span>Brokers contacted</span><strong>{{num .Total}}</strong></p>{{template "numbers" .Lines}}</div>{{end}}
+<section class="card">
+<p class="total"><span>{{.Title}}</span><strong>{{num .Total}}</strong></p>
 {{template "groups" .Lines}}
 </section>
 {{end}}
-{{else}}
-<section>
-<h2>Which companies</h2>
-{{template "groups" .Lines}}
-</section>
 {{end}}
 <section class="why">
 <h2>What happens to your data</h2>
-<p>Your details, the emails and this list are deleted on <strong>{{date .Removed}}</strong>. The same results are in the email you got, so keep that one if you want to keep them. You can also <a href="/data">delete everything now</a>.</p>
+<p>Your details, the emails and this list are deleted on <strong>{{date .Removed}}</strong>. {{if not $run.DryRun}}The same results are in the email you got, so keep that one if you want to keep them. {{end}}You can also <a href="/data">delete everything now</a>.</p>
 </section>
 {{with .Mails}}{{template "mails" .}}{{end}}
 {{end}}{{end}}

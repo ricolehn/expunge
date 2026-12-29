@@ -77,11 +77,15 @@ func (p program) serve(ctx context.Context, c *config.Config) error {
 	}()
 	log.Info("Expunge is running", "version", version, "address", ln.Addr().String(), "url", c.BaseURL.String(), "dry_run", c.DryRun)
 
+	closed := make(chan struct{})
+	context.AfterFunc(ctx, func() {
+		defer close(closed)
+		quick, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(quick)
+	})
 	w.Run(ctx) // finishes an email that is on its way out
-
-	quick, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	defer cancel()
-	_ = srv.Shutdown(quick)
+	<-closed
 	if err := context.Cause(ctx); !errors.Is(err, context.Canceled) {
 		return err
 	}

@@ -10,16 +10,11 @@
 </ul>
 <p>This makes most sense if you have lived in the US or use many US services. If you're not sure, leave it off.</p>
 <label class="tick"><input type="checkbox" name="us" value="yes"{{if .Chosen}} checked{{end}}><span>Yes, also contact US companies</span></label>
-{{if .Queued}}
-<p class="gap">Your authorization names this choice, so a change needs your signature again. You keep your place in the queue.</p>
-{{template "signature" .Signature}}
 <div class="buttons">
-<button>Sign and save</button>
-<a class="button second" href="/status">Back</a>
+<button>Continue</button>
+{{if .Queued}}<a class="button second" href="/status">Back</a>{{end}}
 </div>
-{{else}}
-<div class="buttons"><button>Continue</button></div>
-{{end}}
 </form>
+{{if .Queued}}<p class="small">Your authorization names this choice, so a change needs your signature again. You keep your place in the queue.</p>{{end}}
 <p class="small">For {{.Country}}, that's {{num .Always}} companies, and {{num .US}} more in the US at the moment. You can change your choice until sending starts, but not afterwards, because sent emails can't be taken back.</p>
 {{end}}{{end}}

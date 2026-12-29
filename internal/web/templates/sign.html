@@ -1,6 +1,6 @@
 {{define "main"}}{{with .Data}}
 <h1>Your authorization</h1>
-<p class="lead">Expunge needs your permission to write to {{num .Companies}} companies in your name. Please read this and sign.</p>
+<p class="lead">{{if .Queued}}Your new choice about US companies changes your authorization. Until you sign it, the old one stays.{{else}}Expunge needs your permission to write to {{num .Companies}} companies in your name.{{end}} Please read this and sign.</p>
 <form class="card" method="post" action="/sign">
 <div class="paper">
 {{range .Text}}<p>{{.}}</p>
@@ -8,7 +8,10 @@
 {{if .Offered}}<p class="small">US companies are {{if .US}}included{{else}}not included{{end}}. <a href="/us">Change this</a></p>{{end}}
 <input type="hidden" name="us" value="{{if .US}}yes{{else}}no{{end}}">
 {{template "signature" .Signature}}
-<button>Sign and start</button>
+<div class="buttons">
+<button>{{if .Queued}}Sign and save{{else}}Sign and start{{end}}</button>
+{{if .Queued}}<a class="button second" href="/status">Keep the old one</a>{{end}}
+</div>
 </form>
 <details>
 <summary><span>Read the letter the companies get</span></summary>
@@ -17,5 +20,5 @@
 {{.Letter}}</pre>
 </details>
 {{template "why" .}}
-{{template "start-over"}}
+{{if not .Queued}}{{template "start-over"}}{{end}}
 {{end}}{{end}}

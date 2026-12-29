@@ -31,9 +31,10 @@ type Server struct {
 	Log     *slog.Logger
 	Wake    func() // tells the worker that there may be something to do
 
-	pages  map[string]*template.Template
-	assets map[string]asset
-	logins limiter
+	pages   map[string]*template.Template
+	assets  map[string]asset
+	overall reach // the settings and the list don't change while it runs
+	logins  limiter
 }
 
 //go:embed templates static
@@ -97,6 +98,7 @@ func (s *Server) Handler() (http.Handler, error) {
 
 func (s *Server) load() error {
 	s.assets, s.pages = map[string]asset{}, map[string]*template.Template{}
+	s.overall = s.reach()
 	types := map[string]string{".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml"}
 	static, err := fs.ReadDir(files, "static")
 	if err != nil {
@@ -264,7 +266,7 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name
 	p := page{Title: title, Run: run, Dry: s.Config.DryRun, Operator: s.operator(), Admin: s.Config.AdminEmail, Data: data}
 	if run != nil {
 		p.Dry = run.DryRun
-		p.Steps = s.steps(run)
+		p.Steps = s.steps(run, name)
 	}
 	var out bytes.Buffer
 	if err := s.pages[name].ExecuteTemplate(&out, "layout", p); err != nil {
