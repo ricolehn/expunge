@@ -119,7 +119,7 @@ To try it on your own computer without a domain, set `EXPUNGE_BASE_URL=http://lo
 | 3 | 200 | |
 | 4 and later | 400 | Now you can also set `EXPUNGE_OFFER_US_BROKERS=true` |
 
-This is a careful guess, not a rule from Google. If Gmail refuses emails, Expunge stops for 24 hours, writes to you and then goes on.
+This is a careful guess, not a rule from Google. If Gmail refuses emails, Expunge stops for 24 hours, writes to you and then goes on. That email goes through the same account, so it may reach you late. `expunge status` shows a pause right away.
 
 ## Commands
 
