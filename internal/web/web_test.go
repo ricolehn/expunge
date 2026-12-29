@@ -281,7 +281,7 @@ func (b *browser) run() *store.Run {
 
 // private is everything in the example that must not be shown again after the
 // form is sent, and must never be logged.
-var private = []string{"Zoë", "Sørensen", "Maiden", "zoe@", "old.zoe", "private.example", "123 4567", "Secret Street", "Lindau", "Bavaria", "88131", "Old Street", "1990-04-23"}
+var private = []string{"Zoë", "Sørensen", "Maiden", "zoe@", "old.zoe", "private.example", "123 4567", "Secret Street", "Lindau", "Bavaria", "88131", "Old Street", "1990-04-23", "23 April 1990"}
 
 // details fills in the whole form.
 func (b *browser) details(country string) *browser {

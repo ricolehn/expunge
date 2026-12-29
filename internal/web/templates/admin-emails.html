@@ -1,5 +1,7 @@
 {{define "main"}}{{with .Data}}
 <h1>Emails</h1>
+<div class="columns">
+<div class="stack">
 <section class="card">
 <h2>Do they arrive?</h2>
 <p>This checks both logins of <strong>{{.Sender}}</strong> and sends every kind of email once to <strong>{{.To}}</strong>. No company gets anything.</p>
@@ -23,12 +25,14 @@
 <p><strong>The app password is missing.</strong> Without it, Expunge can't send anything.</p>
 <ol>
 <li>Log in to the Google account {{.Sender}}, and turn on 2-Step Verification.</li>
-<li>Create an app password at <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener noreferrer">myaccount.google.com/apppasswords</a>.</li>
+<li>Create an app password at <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener noreferrer">myaccount.google.com/<wbr>apppasswords</a>.</li>
 <li>Enter its 16 letters as <code>EXPUNGE_GMAIL_APP_PASSWORD</code> in the settings of the container, and restart it.</li>
 </ol>
 </div>
 {{end}}
 </section>
+</div>
+<div class="stack">
 <section class="card">
 <h2>What they look like</h2>
 <ul class="rows">
@@ -37,4 +41,6 @@
 {{- end}}
 </ul>
 </section>
+</div>
+</div>
 {{end}}{{end}}

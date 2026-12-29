@@ -32,15 +32,19 @@ func NewWriter(first time.Time, c *config.Config, now time.Time) Writer {
 func (w Writer) Why(companies int) (title, text string) {
 	wait, sending := int(w.Config.ReplyWait.Hours()/24), w.Quota.Days(companies, w.Now)
 	weeks := max(1, int(math.Round(float64(wait+max(4, sending))/7)))
-	takes := "two to five days"
-	if sending > 5 { // while the daily limit is still low
-		takes = fmt.Sprintf("up to %d days", sending)
-	}
 	title = fmt.Sprintf("Why does this take about %d weeks?", weeks)
 	text = fmt.Sprintf("Sending your requests takes %s. After that, companies legally have one month to answer, and some reply late. "+
 		"We wait %d days so your summary shows real results instead of a long list of open requests. You don't need to do anything in the meantime. "+
-		"You'll get an email when your summary is ready.", takes, wait)
+		"You'll get an email when your summary is ready.", w.takes(companies), wait)
 	return title, text
+}
+
+// takes says how long it takes to write to that many companies.
+func (w Writer) takes(companies int) string {
+	if days := w.Quota.Days(companies, w.Now); days > 5 { // while the daily limit is still low
+		return fmt.Sprintf("up to %d days", days)
+	}
+	return "two to five days"
 }
 
 // Expected estimates the day of the summary for a run with left companies
@@ -146,13 +150,8 @@ func (w Writer) Started(r *store.Run, total, us int) store.Message {
 	} else {
 		d.p("Expunge is now asking %s to delete your data.", companies(total))
 	}
-	sent := w.Quota.Days(total, w.Now)
-	takes := "This takes " + strconv.Itoa(sent) + " days at most."
-	if sent == 1 {
-		takes = "This takes about a day."
-	}
 	d.steps([][2]string{
-		{"Now: your requests go out", takes},
+		{"Now: your requests go out", "This takes " + w.takes(total) + "."},
 		{"Then: the companies answer", "They have one month. Expunge reads the answers and opens confirmation links for you."},
 		{"Around " + expected + ": your summary", "You get an email that says who deleted your data."},
 	})

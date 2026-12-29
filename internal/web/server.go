@@ -308,7 +308,8 @@ type page struct {
 	Title    string
 	Name     string // of the template
 	Run      *store.Run
-	Boss     bool   // the admin is logged in, and this is their part of the site
+	Admin    bool   // this is the admin's part of the site
+	Boss     bool   // the admin is logged in there
 	Dry      string // the notice on every page of a test run
 	Version  string
 	Operator string

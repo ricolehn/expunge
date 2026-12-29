@@ -44,7 +44,7 @@ func (s *Server) withAdmin(h handler) handler {
 }
 
 func (s *Server) renderAdmin(w http.ResponseWriter, status int, name, title string, in bool, data any) error {
-	return s.execute(w, status, page{Title: title, Name: name, Boss: in, Data: data})
+	return s.execute(w, status, page{Title: title, Name: name, Admin: true, Boss: in, Data: data})
 }
 
 // elsewhere returns the right address if somebody has opened another one, for

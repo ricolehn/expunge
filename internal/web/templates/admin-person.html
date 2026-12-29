@@ -6,6 +6,8 @@
 </div>
 {{with .Note}}<p class="note" role="status">{{.}}</p>{{end}}
 {{with .Error}}<p class="note wrong" role="alert">{{.}}</p>{{end}}
+<div class="columns">
+<div class="stack">
 {{if .Link}}
 <section class="card">
 <h2>Personal link</h2>
@@ -38,6 +40,8 @@
 {{end}}
 </section>
 {{end}}
+</div>
+<div class="stack">
 <section class="card">
 <h2>Dates</h2>
 {{template "facts" .Dates}}
@@ -93,4 +97,6 @@
 {{end}}
 </div>
 </section>
+</div>
+</div>
 {{end}}{{end}}

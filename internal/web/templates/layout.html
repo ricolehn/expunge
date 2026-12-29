@@ -42,7 +42,7 @@
 {{template "main" .}}
 </main>
 <footer>
-<p>{{if .Boss}}Expunge {{.Version}}{{else}}Run by {{.Operator}}{{end}} · <a href="/privacy">Privacy notice</a></p>
+<p>{{if .Admin}}Expunge{{if .Boss}} {{.Version}}{{end}}{{else}}Run by {{.Operator}}{{end}} · <a href="/privacy">Privacy notice</a></p>
 </footer>
 </body>
 </html>

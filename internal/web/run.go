@@ -361,6 +361,9 @@ func facts(run *store.Run) []fact {
 	add("Phone", d.Phone)
 	add("Address", strings.Join(filled(d.Street, d.PostalCode, d.City, d.State), ", "))
 	add("Previous addresses", strings.Join(d.PreviousAddresses, "; "))
+	if t, err := time.Parse(time.DateOnly, d.BirthDate); err == nil {
+		d.BirthDate = mail.Date(t)
+	}
 	add("Date of birth", d.BirthDate)
 	return out
 }

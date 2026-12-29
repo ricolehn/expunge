@@ -7,7 +7,8 @@
 {{if .Paused}}<p class="note warn">Expunge has to take a break at the moment. It goes on by itself, and nothing gets lost. You don't need to do anything.</p>{{end}}
 {{if gt .Position 1}}<section class="card"><p class="hero"><strong>{{.Position}}</strong><span>is your place in the queue</span></p></section>{{end}}
 {{$v := .}}{{with .Verdict}}
-<section class="card" aria-label="Your results">
+<section class="card">
+<h2 class="hidden">Your results</h2>
 {{if $v.Test}}<p class="badge warn">Made up for this test run</p>{{end}}
 {{template "verdict" .}}
 <div class="answers">

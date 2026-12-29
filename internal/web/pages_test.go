@@ -35,7 +35,7 @@ func TestFromLinkToStart(t *testing.T) {
 	s := start(t, nil)
 	b := s.browser().get("/").shows("Get your data deleted", "Open your personal link", "Olivia Operator", "Privacy notice", "about 215 to 260 of them").hides("My data", "test run")
 	link := s.srv.URL + s.invite("Zoë")
-	b.press("Go on", map[string]string{"link": " " + link + " "}).at("/details")
+	b.press("Open", map[string]string{"link": " " + link + " "}).at("/details")
 
 	b.shows(everyone, planWhy, "Expunge never asks for ID documents, ID numbers or passwords", "about 215 to 260 companies")
 	b.press("Continue", map[string]string{"first_name": "Zoë", "last_name": "Sørensen-Müller", "previous_names": "Zoë Maiden\n\nZoë Other", "country": "DE", "email": "zoe@private.example"}).at("/us")
@@ -201,7 +201,7 @@ func same(a, b *store.Run) bool {
 // Once the form is signed, somebody who finds the link learns little.
 func TestDetailsAreHidden(t *testing.T) {
 	s := start(t, nil)
-	b := s.login("Zoë").details("DE").choose(false).shows("Zoë Sørensen-Müller", "1990-04-23")
+	b := s.login("Zoë").details("DE").choose(false).shows("Zoë Sørensen-Müller", "23 April 1990")
 	b.get("/data").shows("Zoë Sørensen-Müller", "Secret Street 1, 88131, Lindau, Bavaria")
 	b.get("/sign").sign().hides(private...)
 	b.get("/data").shows("Z••• S•••", "L•••", "••• 67", "Germany", "admin@operator.example", "signed on 4 January 2027").hides(private...)
@@ -222,7 +222,7 @@ func TestPersonalLink(t *testing.T) {
 	tok, err := s.store.CreateToken(t.Context(), "Zoë")
 	s.ok(err)
 	link := "/t/" + tok.Link
-	b := s.browser().get("/").press("Go on", map[string]string{"link": "AAAAA-BBBBB"}).at("/login").shows("This link doesn't work.", "ask Olivia Operator for a new link")
+	b := s.browser().get("/").press("Open", map[string]string{"link": "AAAAA-BBBBB"}).at("/login").shows("This link doesn't work.", "ask Olivia Operator for a new link")
 	if b.status != http.StatusUnauthorized || strings.Contains(b.page, "AAAAA") {
 		t.Errorf("status %d, or the typed link is shown again", b.status)
 	}
@@ -235,7 +235,7 @@ func TestPersonalLink(t *testing.T) {
 		t.Errorf("opening the link begins a run: %+v, %v", tok, err)
 	}
 
-	b.press("Go on", map[string]string{"link": strings.ToLower(tok.Link)}).at("/details")
+	b.press("Open", map[string]string{"link": strings.ToLower(tok.Link)}).at("/details")
 	b.press("Continue", map[string]string{"first_name": "Zoë", "last_name": "Q", "country": "FR", "email": "zoe@private.example"}).at("/us")
 	phone := s.browser().get(link).at("/us")
 	b.get("/data").press("Log out on this device", nil).at("/").shows("You are logged out on this device. Your personal link still works.").get("/us").at("/")
@@ -262,9 +262,9 @@ func TestPersonalLink(t *testing.T) {
 	guess := s.browser().get("/")
 	guess.head.Set("X-Forwarded-For", "192.0.2.9, 203.0.113.5")
 	for range maxLogins / 2 {
-		guess.press("Go on", map[string]string{"link": "WRONG"}).shows("This link doesn't work").get("/t/WRONG").shows("This link doesn't work").get("/")
+		guess.press("Open", map[string]string{"link": "WRONG"}).shows("This link doesn't work").get("/t/WRONG").shows("This link doesn't work").get("/")
 	}
-	if guess.press("Go on", map[string]string{"link": other}).shows("Too many attempts"); guess.status != http.StatusTooManyRequests {
+	if guess.press("Open", map[string]string{"link": other}).shows("Too many attempts"); guess.status != http.StatusTooManyRequests {
 		t.Errorf("status %d", guess.status)
 	}
 	guess.head.Set("X-Forwarded-For", "198.51.100.7, 203.0.113.5") // only the proxy's own entry counts
