@@ -105,7 +105,7 @@ Open `https://expunge.example.com/admin` **within 30 minutes after the start** a
 1. Enter your own name under **Invite someone** and open the link you get. Go through all the steps. In test mode, the website shows the emails instead of sending them, and the answers at the end are made up. The dashboard and the page say so.
 2. Open **Emails** in the dashboard and press **Send all test emails**. This checks both logins of the Gmail account and sends every kind of email once to your own address.
 3. Set `EXPUNGE_DRY_RUN` to `false` and restart Expunge with the new setting. With UNRAID: **Docker → Expunge → Edit → Apply**.
-4. Open your link again and press the button that starts the real run. Your details are still there. You sign and confirm once more, because now it counts.
+4. Open your link again and press **Start for real**. Your details are still there, and you can correct them. You sign and confirm once more, because now it counts.
 5. Start with yourself, then one relative, then others.
 
 The dashboard shows what is still missing on this way.
