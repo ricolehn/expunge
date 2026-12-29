@@ -59,7 +59,7 @@ func (w *Worker) pause(ctx context.Context, d time.Duration, why string) error {
 	until := w.now().Add(d)
 	w.Log.Error("sending is paused", "until", until.Format(time.RFC3339), "why", why)
 	w.tellAdmin(ctx, "paused", "sending is paused",
-		fmt.Sprintf("Expunge has stopped sending requests until %s UTC. The reason: %s.", until.UTC().Format("2 January 2006, 15:04"), why),
+		fmt.Sprintf("Expunge has stopped sending requests until %s. The reason: %s.", mail.Moment(until), why),
 		"It continues by itself after that. Nothing gets lost, and no company is contacted twice.",
 		"If you have fixed the cause, you can continue earlier with “Continue now” on the dashboard.")
 	return errors.Join(w.Store.SetMeta(ctx, metaPausedWhy, why), w.Store.SetMetaTime(ctx, metaPausedUntil, until))

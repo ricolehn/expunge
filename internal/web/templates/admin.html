@@ -66,7 +66,7 @@
 <h2>Sending</h2>
 {{template "meter" .Limit}}
 <p class="small">Requests go out for {{.Per}} at a time, everybody else waits in the queue.
-{{- if .Fixed}} The daily limit is fixed by EXPUNGE_DAILY_TOTAL. Remove that setting, and it starts low and rises by itself. That's safer for a new email account.
+{{- if .Fixed}} The daily limit stays at {{num .PerDay}}, because EXPUNGE_DAILY_TOTAL is set. Remove that setting, and it rises by itself: 50 in the first week, then 100, 200 and 400. That's the safe way for a new email account.
 {{- else if .RiseTo}} The daily limit protects the new email account. It rises to {{.RiseTo}} on {{date .Rise}}.
 {{- else if lt .PerDay 400}} The daily limit protects the new email account. It rises every week after the first real request, up to 400.
 {{- end}}</p>

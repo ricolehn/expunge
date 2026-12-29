@@ -7,6 +7,7 @@
 <section class="card">
 <div class="head"><h2>Your details</h2>{{if .Editable}}<a href="/details">Change<span class="hidden"> your details</span></a>{{end}}</div>
 {{template "facts" .Facts}}
+{{if not .Editable}}{{template "start-over"}}{{end}}
 </section>
 {{end}}
 <form class="card" method="post" action="/sign">
@@ -27,5 +28,4 @@
 {{.Letter}}</pre>
 </details>
 {{template "why" .}}
-{{if not (or .Again .Editable)}}{{template "start-over"}}{{end}}
 {{end}}{{end}}

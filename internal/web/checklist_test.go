@@ -54,7 +54,7 @@ func startWhole(t *testing.T, european, american int, change func(*config.Config
 	// request for one to an earlier request, so this one is ahead.
 	s.clock = time.Now().Truncate(time.Second).Add(time.Hour)
 	f := &whole{site: s, g: g, bin: bin, first: s.clock, answers: map[string]func(testmail.Email){}}
-	g.SetClock(func() time.Time { return s.clock })
+	g.SetTime(s.clock)
 
 	list := "brokers:\n"
 	for i := range european + american {
@@ -118,6 +118,7 @@ func (f *whole) step() {
 	}
 	f.seen = len(all)
 	f.clock = f.clock.Add(max(50*time.Millisecond, next.Sub(f.clock)))
+	f.g.SetTime(f.clock)
 }
 
 func (f *whole) until(what string, limit time.Duration, done func() bool) {

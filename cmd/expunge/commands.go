@@ -34,7 +34,7 @@ func date(t time.Time) string {
 	if t.IsZero() {
 		return "-"
 	}
-	return t.UTC().Format("2006-01-02")
+	return t.Local().Format("2006-01-02")
 }
 
 func dash(s string) string {
@@ -158,7 +158,7 @@ func (p program) status(ctx context.Context, c *config.Config, s *store.Store, _
 	if until.IsZero() {
 		p.say("Sending:        not paused")
 	} else {
-		p.say("Sending:        paused until %s UTC, because %s", until.UTC().Format("2006-01-02 15:04"), why)
+		p.say("Sending:        paused until %s, because %s", until.Local().Format("2006-01-02 15:04 MST"), why)
 		p.say("                To go on earlier: expunge resume")
 	}
 	recent, err := s.Recent(ctx)
@@ -225,7 +225,7 @@ func (p program) status(ctx context.Context, c *config.Config, s *store.Store, _
 			sent = fmt.Sprintf("%d of %d", n.Done, n.Total)
 		}
 		if !r.ReadAt.IsZero() {
-			read = r.ReadAt.UTC().Format("2006-01-02 15:04 UTC")
+			read = r.ReadAt.Local().Format("2006-01-02 15:04 MST")
 		}
 		rows = append(rows, []string{r.ID, dash(labels[r.ID]), state, sent, date(since), read})
 	}

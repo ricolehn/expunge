@@ -108,7 +108,7 @@ func setup(t *testing.T, european, american int, change func(*config.Config)) *f
 	if change != nil {
 		change(f.cfg)
 	}
-	g.SetClock(func() time.Time { return f.clock })
+	g.SetTime(f.clock)
 	if err := os.MkdirAll(f.cfg.DelistdHome(), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -231,6 +231,7 @@ func (f *fixture) state(id string) store.State { f.Helper(); return f.run(id).St
 // the next appointment.
 func (f *fixture) step() {
 	f.Helper()
+	f.g.SetTime(f.clock) // a test may have moved it
 	next := f.w.Step(f.Context())
 	f.mail()
 	f.collect()
@@ -239,6 +240,7 @@ func (f *fixture) step() {
 	} else {
 		f.clock = f.clock.Add(50 * time.Millisecond)
 	}
+	f.g.SetTime(f.clock)
 }
 
 // mail sends Expunge's own emails.

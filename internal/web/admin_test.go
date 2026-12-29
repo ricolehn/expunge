@@ -25,7 +25,7 @@ func TestFirstVisit(t *testing.T) {
 	s.browser().do(http.MethodPost, "/admin/setup", url.Values{"password": {password}, "again": {password}}).at("/admin").shows("Restart Expunge to go on")
 
 	s.ok(s.store.OpenSetup(t.Context()))
-	late := s.browser().get("/admin").shows("Welcome to Expunge", "4 January 2027, 10:30 UTC")
+	late := s.browser().get("/admin").shows("Welcome to Expunge", "4 January 2027, 11:30 CET")
 	b := s.browser().get("/admin")
 	b.press("Save and open the dashboard", map[string]string{"password": "too short", "again": "too short"}).at("/admin/setup").shows("at least 10 characters")
 	b.press("Save and open the dashboard", map[string]string{"password": password, "again": password + "!"}).at("/admin/setup").shows("The two passwords are different.")
@@ -268,7 +268,7 @@ func TestDashboardNotices(t *testing.T) {
 	b := s.admin().hides("paused", "doesn't work at the moment", "All personal links are new")
 	s.ok(errors.Join(s.store.SetMeta(t.Context(), "paused_why", "Google doesn't take more emails today"), s.store.SetMetaTime(t.Context(), "paused_until", s.clock.Add(20*time.Hour)),
 		s.store.SetMeta(t.Context(), store.MetaNewSecret, "yes")))
-	b.get("/admin").shows("Sending is paused until 5 January 2027, 06:00 UTC. The reason: Google doesn't take more emails today.", "All personal links are new.")
+	b.get("/admin").shows("Sending is paused until 5 January 2027, 07:00 CET. The reason: Google doesn't take more emails today.", "All personal links are new.")
 	b.press("I've done that", nil).at("/admin").hides("All personal links are new.").press("Continue now", nil).at("/admin").shows("Expunge goes on sending.").hides("Sending is paused")
 	if until, _, err := worker.Paused(t.Context(), s.store); err != nil || !until.IsZero() || s.woken == 0 {
 		t.Errorf("still paused until %v, %v", until, err)
@@ -278,7 +278,7 @@ func TestDashboardNotices(t *testing.T) {
 	s.begin(8, 2)
 	s.answer(z.run().ID, results.Deleted, results.NoData, results.Rejected, results.Skipped, results.NoResponse, results.NoResponse, results.Open, results.NotDelivered, results.Deleted, results.Deleted)
 	s.complete(z.run().ID)
-	b.get("/admin").shows("Finished on 4 January 2027", "4 of 10 say the data is gone", "Finished runs 1", "Brokers contacted 10", "Deleted 3", "10 of 400", "fixed by EXPUNGE_DAILY_TOTAL")
+	b.get("/admin").shows("Finished on 4 January 2027", "4 of 10 say the data is gone", "Finished runs 1", "Brokers contacted 10", "Deleted 3", "10 of 400", "stays at 400, because EXPUNGE_DAILY_TOTAL is set")
 }
 
 // Every email can be looked at, safely.

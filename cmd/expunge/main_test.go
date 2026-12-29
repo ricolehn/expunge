@@ -222,7 +222,7 @@ func TestCommands(t *testing.T) {
 	if err := s.SetMeta(t.Context(), "paused_why", "of a test"); err != nil {
 		t.Fatal(err)
 	}
-	shows(t, must(t, env, "status"), "Sending: +paused until .* UTC, because of a test", "expunge resume", "being deleted")
+	shows(t, must(t, env, "status"), "Sending: +paused until .*, because of a test", "expunge resume", "being deleted")
 	must(t, env, "resume")
 	shows(t, must(t, env, "status"), "Sending: +not paused")
 }

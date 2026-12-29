@@ -187,8 +187,12 @@ func selfSigned() (tls.Certificate, *x509.CertPool, []byte, error) {
 
 func (g *Gmail) set(f func()) { g.mu.Lock(); defer g.mu.Unlock(); f() }
 
-// SetClock replaces the clock used for received dates.
+// SetClock replaces the clock used for received dates. It is called from other
+// goroutines.
 func (g *Gmail) SetClock(now func() time.Time) { g.set(func() { g.now = now }) }
+
+// SetTime stops that clock at t.
+func (g *Gmail) SetTime(t time.Time) { g.SetClock(func() time.Time { return t }) }
 
 // RewriteFrom makes the account replace a From address it doesn't know, plus
 // addresses included, by its own, as Gmail does for addresses that are not

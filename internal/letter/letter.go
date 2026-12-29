@@ -39,7 +39,7 @@ func (l Letter) Template() string {
 	}
 	return strings.NewReplacer(
 		"%REF%", Reference(l.Tag),
-		"%SIGNED%", l.SignedAt.UTC().Format("2 January 2006"),
+		"%SIGNED%", l.SignedAt.Local().Format("2 January 2006"),
 		"%AUTHORIZATION%", Authorization,
 		"%DETAILS%", details,
 	).Replace(law)

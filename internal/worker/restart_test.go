@@ -63,6 +63,7 @@ func TestKilledAtRandomMoments(t *testing.T) {
 	f.ok(os.WriteFile(file, doc, 0o600))
 
 	kills := 0
+	pace := time.Duration(0) // how long this computer takes for a start and the first email
 	for done := false; !done; kills++ {
 		if kills > 300 {
 			t.Fatal("it never finishes")
@@ -71,7 +72,14 @@ func TestKilledAtRandomMoments(t *testing.T) {
 		cmd.Env = append(os.Environ(), asWorker+"="+file)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		f.ok(cmd.Start())
-		time.Sleep(time.Duration(40+rand.IntN(500)) * time.Millisecond)
+		if began := time.Now(); pace == 0 {
+			for len(f.g.Emails()) == 0 && time.Since(began) < time.Minute {
+				time.Sleep(time.Millisecond)
+			}
+			pace = time.Since(began)
+		} else {
+			time.Sleep(rand.N(4 * pace))
+		}
 		target := -cmd.Process.Pid // everything, as when a container is killed
 		if rand.IntN(3) == 0 {
 			target = cmd.Process.Pid // only Expunge; Delistd goes on alone
@@ -108,12 +116,13 @@ func TestKilledAtRandomMoments(t *testing.T) {
 			t.Errorf("%s is %s", q.BrokerID, q.State)
 		}
 	}
-	t.Logf("killed %d times: %v, %d emails arrived", kills, count, len(f.sent))
+	t.Logf("killed %d times, pace %v: %v, %d emails arrived", kills, pace, count, len(f.sent))
 	if count[store.RequestUnconfirmed] == 0 {
 		t.Log("no kill hit an email on its way this time")
 	}
-	if len(f.sent) < 20 {
-		t.Errorf("only %d of 40 emails", len(f.sent))
+	// It works on one email at a time, so a kill costs at most one.
+	if lost := len(requests) - len(f.sent); lost > kills || len(requests) != 40 {
+		t.Errorf("%d kills cost %d of %d emails", kills, lost, len(requests))
 	}
 	for i := 1; i < len(f.sent); i++ {
 		if gap := f.sent[i].email.At.Sub(f.sent[i-1].email.At); gap < emailGap {

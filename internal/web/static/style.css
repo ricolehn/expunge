@@ -121,13 +121,13 @@ footer a { color: inherit; }
 .intro { display: grid; gap: var(--s1); }
 .card { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s2); padding: var(--s3) var(--s2); background: var(--card); border-radius: var(--s2); }
 .note { display: grid; gap: var(--s1); padding: var(--s2); background: var(--tint); border-radius: var(--round); }
-main > .note, .stack > .note { background: var(--card); }
+main > .note:not(.warn, .wrong), main > .stack > .note:not(.warn, .wrong) { background: var(--card); }
 p.note { display: block; }
 .note.warn { background: var(--warn); color: var(--warn-ink); }
 .note.warn a:not(.button) { color: inherit; }
 .note.wrong { background: var(--bad-tint); color: var(--bad); }
 .note h2 { font-size: 1rem; line-height: 1.5; letter-spacing: 0; }
-main > .why { background: none; border: 1px solid var(--line); }
+main > .note.why { background: none; border: 1px solid var(--line); }
 .head { display: flex; justify-content: space-between; align-items: baseline; gap: var(--s2); }
 .paper { display: grid; gap: var(--s1); padding: var(--s2); background: var(--tint); border-radius: var(--round); }
 .mail { white-space: pre-wrap; padding: var(--s2); background: var(--tint); border-radius: var(--round); font: inherit; font-size: .875rem; }
@@ -218,7 +218,7 @@ details.more > summary { font-weight: 600; min-height: 3.5rem; }
 /* Is my data gone? */
 
 .hero { font-size: 1.25rem; line-height: 1.5; color: var(--quiet); }
-.hero strong { font-size: 3.5rem; line-height: 1; letter-spacing: -.04em; color: var(--accent-ink); }
+.hero strong { padding-right: .04em; font-size: 3.5rem; line-height: 1; letter-spacing: -.04em; color: var(--accent-ink); }
 .hero span { display: block; color: var(--ink); font-size: 1.125rem; font-weight: 600; }
 .bar { border-radius: var(--s1); }
 .cut { fill: var(--card); }

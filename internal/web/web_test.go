@@ -24,6 +24,9 @@ import (
 	"github.com/ricolehn/expunge/internal/store"
 )
 
+// The server isn't in UTC, so that a time in the wrong zone doesn't go unnoticed.
+func init() { time.Local = time.FixedZone("CET", 60*60) }
+
 // site is the website without a worker, with a clock the test can move.
 type site struct {
 	*testing.T

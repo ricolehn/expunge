@@ -6,83 +6,87 @@ It is made for you and a few people you invite, in the EU/EEA and the UK. It is 
 
 What happens:
 
-1. You give someone an access token.
-2. They log in, enter their details, confirm their email address and sign an authorization.
-3. Expunge emails about 215 to 260 European and worldwide brokers from one shared Gmail account. If you offer it, people can add about 550 US brokers.
+1. You invite someone in the dashboard and send them their personal link.
+2. They open it, enter their details, sign an authorization and confirm their email address. That is all they have to do.
+3. Expunge emails about 215 to 260 European and worldwide companies from one shared Gmail account. If you offer it, people can add about 550 US companies.
 4. It reads the answers and opens confirmation links by itself. Whatever needs a person (a web form, an ID, a phone call) is skipped and counted.
-5. 45 days after the last request, the person gets a summary by email. 30 days later, their data is deleted.
+5. Their page always answers the one question that matters: **is my data gone?** It shows how many companies deleted it, want something, said no or haven't answered.
+6. 45 days after the last request, they get a summary by email. 30 days later, their data is deleted.
 
-**Nothing is sent at first.** Dry run is on by default: you can click through everything, but no email leaves the server.
+**Nothing is sent at first.** Expunge starts in test mode: you can click through everything, but no email leaves the server.
 
 ## What you need
 
 - A server with Docker, best in the EU and with an encrypted disk
-- A domain name and a reverse proxy that handles HTTPS, such as Caddy
+- A domain name and a reverse proxy that handles HTTPS, such as Nginx Proxy Manager or Caddy. Logging in at `http://server-ip:port` doesn't work
 - A Gmail account that is used only for Expunge
 
 ## Set it up
 
-### 1. Get the image
-
-Publish a release on GitHub. This builds the image and puts it at `ghcr.io/ricolehn/expunge`:
-
-| GitHub release | Example | Image tags |
-|---|---|---|
-| Normal release | `v1.3.4` | `latest`, `v1.3.4` |
-| Pre-release | `v1.4.0-beta2` | `beta`, `v1.4.0-beta2` |
-
-The image is public, because this repository is. It contains only the program, no settings and no data. If the server can't download it, the package may still be private: set it to public on GitHub, or log in on the server with `docker login ghcr.io`.
-
-You can also build it yourself from a copy of this repository, without a release:
-
-```
-docker build -t ghcr.io/ricolehn/expunge:latest .
-```
-
-### 2. Prepare Gmail
+### 1. Prepare Gmail
 
 1. Create a Gmail account only for Expunge. Expunge sorts and deletes emails in it, so don't use your own.
-2. Turn on 2-Step Verification.
+2. Turn on 2-Step Verification. Google may only allow this some days after the account was created.
 3. Create an [app password](https://myaccount.google.com/apppasswords). Expunge uses this instead of the account's password.
+
+You can start without the app password and add it later. In test mode it isn't needed.
 
 Don't add more accounts to get around Gmail's limits. Google forbids it.
 
-### 3. Fill in the settings
+### 2. Start Expunge
 
-Put `compose.yaml` and `.env.example` in a folder on the server. Then:
-
-```
-cp .env.example .env
-chmod 600 .env
-```
-
-`.env` explains every setting. For a start, fill in these:
+These settings are enough for a start. [`.env.example`](.env.example) explains all others.
 
 | Setting | What to enter |
 |---|---|
 | `EXPUNGE_BASE_URL` | The address of the site, such as `https://expunge.example.com` |
 | `EXPUNGE_SECRET` | The output of `openssl rand -hex 32` |
-| `EXPUNGE_OPERATOR_NAME` | Your name. Users see it in the privacy notice and in the authorization |
+| `EXPUNGE_OPERATOR_NAME` | Your name. People see it in the privacy notice and in the authorization |
 | `EXPUNGE_ADMIN_EMAIL` | Your own address. Expunge writes to you if something is wrong |
 | `EXPUNGE_GMAIL_ADDRESS` | The shared Gmail address |
 | `EXPUNGE_GMAIL_APP_PASSWORD` | The app password |
+| `EXPUNGE_DRY_RUN` | `true` |
 
-`.env` holds the passwords. Never commit it.
+#### With UNRAID
 
-### 4. Check and start it
+Open the UNRAID terminal and run:
 
 ```
-docker compose run --rm expunge check
+mkdir -p /mnt/user/appdata/expunge
+chown 99:100 /mnt/user/appdata/expunge
+openssl rand -hex 32
+```
+
+Then go to **Docker → Add Container**, switch on **Advanced View** and fill in:
+
+| Field | Value |
+|---|---|
+| Name | `expunge` |
+| Repository | `ghcr.io/ricolehn/expunge:latest` |
+| Icon URL | `https://raw.githubusercontent.com/ricolehn/expunge/main/internal/web/static/icon.png` |
+| WebUI | `https://expunge.example.com/admin` (your address) |
+| Extra Parameters | `--user 99:100 --restart unless-stopped` |
+| Path | `/data` → `/mnt/user/appdata/expunge` |
+| Port | `8080` → a free port, such as `8480` |
+| Variables | The settings from the table above |
+
+Don't skip the path: without it, all data is lost at the next update.
+
+#### With Docker Compose
+
+Put `compose.yaml` and `.env.example` in a folder on the server and fill in `.env`:
+
+```
+cp .env.example .env
+chmod 600 .env
 docker compose up -d
 ```
 
-`check` tests the settings, Delistd and the login to Gmail, and says what is wrong. It sends nothing.
+`.env` holds the passwords. Never commit it. After a change in it, run `docker compose up -d` again.
 
-After a change in `.env`, run both commands again.
+### 3. Add HTTPS
 
-### 5. Add HTTPS
-
-Expunge listens on `127.0.0.1:8080` only. With Caddy, this is the whole configuration:
+Point your domain at Expunge in your reverse proxy. With UNRAID that is `http://<server IP>:8480`. With Docker Compose, Expunge listens on `127.0.0.1:8080` only, and this is the whole configuration for Caddy:
 
 ```
 expunge.example.com {
@@ -90,66 +94,67 @@ expunge.example.com {
 }
 ```
 
-Another proxy has to pass on the `Host` and `X-Forwarded-For` headers. Expunge needs them to limit failed logins and to refuse forms sent from other websites.
+The proxy has to pass on the `Host` and `X-Forwarded-For` headers, which most do by themselves. Expunge needs them to limit failed logins and to refuse forms sent from other websites.
 
-## Try it without sending anything
+### 4. Choose your password
 
-Leave `EXPUNGE_DRY_RUN=true` and make a token for yourself:
+Open `https://expunge.example.com/admin` **within 30 minutes after the start** and choose the password for your dashboard. Whoever comes first chooses it, so do this right away. If the time is over, restart Expunge and you have another 30 minutes.
 
-```
-docker compose exec expunge expunge token create --label "Me, dry run"
-```
+## Try it, then make it real
 
-Log in with it and go through all the steps. The website shows the emails instead of sending them, and at the end it lists every broker it would have contacted.
+1. Enter your own name under **Invite someone** and open the link you get. Go through all the steps. In test mode, the website shows the emails instead of sending them, and the answers at the end are made up. The dashboard and the page say so.
+2. Open **Emails** in the dashboard and press **Send all test emails**. This checks both logins of the Gmail account and sends every kind of email once to your own address.
+3. Set `EXPUNGE_DRY_RUN` to `false` and restart Expunge with the new setting. With UNRAID: **Docker → Expunge → Edit → Apply**.
+4. Open your link again and press the button that starts the real run. Your details are still there. You sign and confirm once more, because now it counts.
+5. Start with yourself, then one relative, then others.
 
-To try it on your own computer without a domain, set `EXPUNGE_BASE_URL=http://localhost:8080`. The Gmail app password isn't needed for a dry run.
+The dashboard shows what is still missing on this way.
 
-## First real run
+**Expunge starts slowly by itself.** Gmail may block a new account that suddenly sends hundreds of similar emails. So the limit is 50 a day in the first week, then 100, 200 and 400. This is a careful guess, not a rule from Google. If Gmail refuses emails, Expunge stops for 24 hours, tells you in the dashboard and by email, and then goes on.
 
-1. Set `EXPUNGE_DRY_RUN=false`, then check and start it again as above.
-2. Make a new token. A token works for one run, so the one from the dry run is used up.
-3. Start with yourself, then one relative, then others.
+Two people are sent for at the same time, and everyone else waits in the queue. A place is free as soon as all of a person's requests are out, so nobody has to wait for the 45 days of somebody else. After the first three weeks, you can also set `EXPUNGE_OFFER_US_BROKERS=true`.
 
-**Start slowly.** Gmail may block a new account that suddenly sends hundreds of similar emails. Raise the total step by step:
+## Personal links
 
-| Week | `EXPUNGE_DAILY_TOTAL` | |
-|---|---|---|
-| 1 | 50 | One person at a time: also set `EXPUNGE_MAX_ACTIVE_USERS=1`. Sending takes about 5 days |
-| 2 | 100 | Two people again |
-| 3 | 200 | |
-| 4 and later | 400 | Now you can also set `EXPUNGE_OFFER_US_BROKERS=true` |
+Everybody has one link for everything: the form, the status and the results. It always works, on every device.
 
-This is a careful guess, not a rule from Google. If Gmail refuses emails, Expunge stops for 24 hours, writes to you and then goes on. That email goes through the same account, so it may reach you late. `expunge status` shows a pause right away.
+- Send it over a private channel. Whoever has it can see that person's status, but details like the address are partly hidden.
+- If somebody has lost their link, open the person in the dashboard and send it again.
+- If a link gets into the wrong hands, choose **Make a new link** there. The old one stops working, and nothing else changes.
+
+A personal link is not a Gmail password. Never give that one to anyone.
 
 ## Commands
 
-Put `docker compose exec expunge` in front of each one:
+You can do everything in the dashboard. These commands are for the terminal of the server. Put `docker exec -it expunge` in front of each one, or `docker compose exec expunge` with Docker Compose:
 
 | Command | What it does |
 |---|---|
-| `expunge token create --label "Alice"` | Makes a token and shows it once. It expires after 14 days if nobody uses it |
-| `expunge token list` | Lists the tokens, without the secret part |
-| `expunge token revoke <token id>` | Makes a token stop working. A run that has started goes on |
-| `expunge token replace <token id>` | New token for the same person and run, if the old one is lost or leaked |
-| `expunge status` | Shows the runs, the queue, the limits and whether sending is paused |
+| `expunge admin reset` | If you forgot the password of the dashboard: choose a new one |
+| `expunge check` | Tests the settings, Delistd and the logins of the mail account. It sends nothing |
+| `expunge status` | Shows the runs, the queue, the limits, problems and whether sending is paused |
 | `expunge resume` | Ends a pause early, once you have fixed the cause |
-| `expunge check` | Tests the settings, Delistd and the mail account |
+| `expunge token create --label "Alice"` | Makes a personal link |
+| `expunge token list` | Shows everybody with their link |
+| `expunge token revoke <token id>` | Makes a link stop working. A run that has started goes on |
+| `expunge token replace <token id>` | Makes a new link for the same person |
 | `expunge run export <run id>` | Prints everything stored about a person |
 | `expunge run cancel <run id>` | Stops a run |
 | `expunge run delete <run id>` | Stops a run and deletes everything about the person |
 
-Send tokens over a private channel: whoever has a token can log in as that person. A token is not a Gmail password. Never give that one to anyone.
-
-Two people are sent for at the same time, and everyone else waits in line. A place is free as soon as all of a person's requests are out, so nobody has to wait for the 45 days of somebody else.
+The Console button of UNRAID doesn't work, because the image has no shell. Use the UNRAID terminal instead.
 
 ## Protect people's data
 
 You are responsible for other people's personal data here.
 
-- Use an encrypted disk. Delistd stores the details in plain text, and `.env` holds the passwords.
+- Use an encrypted disk. The data folder has everybody's details in plain text, so don't share it on your network either.
+- Keep the settings safe, because they hold the passwords. UNRAID stores them on its boot drive.
+- Choose a password for the dashboard that you use nowhere else. The dashboard shows everybody's results and links.
+- Your reverse proxy may write the personal links into its log. Keep that log private, or switch it off for this site.
 - You can read all answers in the Gmail account. The privacy notice on the website says so.
 - 30 days after the summary, Expunge deletes the details, the results and the emails in Gmail. What stays has no names in it, and the privacy notice lists it. Everyone can delete their data earlier under "My data".
-- If somebody asks what is stored about them, use `expunge run export` and look in Gmail under the label it names.
+- If somebody asks what is stored about them, open the person in the dashboard, choose **Export everything**, and look in Gmail under the label it names.
 
 GDPR has an exception for purely private use. If you invite colleagues, it may no longer apply. Check this first:
 
@@ -161,7 +166,7 @@ This is not legal advice.
 
 ### Backups
 
-Make them while Expunge is stopped, and encrypt them:
+Make them while Expunge is stopped, and encrypt them. With Docker Compose:
 
 ```
 export GPG_TTY=$(tty)
@@ -170,14 +175,16 @@ docker compose cp expunge:/data - | gpg --symmetric --output expunge-backup.tar.
 docker compose start
 ```
 
+With UNRAID, stop the container and back up `/mnt/user/appdata/expunge`.
+
 Keep only the last few. An old backup still has the data of people who have deleted theirs.
 
-Also keep a copy of `.env` in a safe place, such as a password manager. Without its `EXPUNGE_SECRET`, all tokens stop working.
+Also keep a copy of the settings in a safe place, such as a password manager. Without the same `EXPUNGE_SECRET`, everybody needs a new personal link.
 
-**A backup doesn't know what happened after it was made.** Without care, brokers would get emails twice, and deleted people would be back. To restore one on a new server:
+**A backup doesn't know what happened after it was made.** Without care, companies would get emails twice, and deleted people would be back. To restore one:
 
-1. Copy `compose.yaml` and `.env` there, and set `EXPUNGE_DRY_RUN=true`. No real run goes on while this is set.
-2. Put the data back:
+1. Set `EXPUNGE_DRY_RUN=true`. No real run goes on while this is set.
+2. Put the data back while Expunge is stopped. With Docker Compose:
 
    ```
    docker compose create
@@ -185,26 +192,35 @@ Also keep a copy of `.env` in a safe place, such as a password manager. Without 
    docker compose start
    ```
 
-3. Look at `expunge status`. Cancel each run that is `queued` or `sending`: more emails may have gone out after the backup. Delete everyone who has deleted their data since then.
-4. Set `EXPUNGE_DRY_RUN=false` and run `docker compose up -d`. Runs that are `waiting` go on.
+3. Look at the dashboard. Cancel each run that is in the queue or sending: more emails may have gone out after the backup. Delete everyone who has deleted their data since then.
+4. Set `EXPUNGE_DRY_RUN=false`. Runs that wait for answers go on.
 
 ## Update
+
+With UNRAID, click **check for updates** in the Docker tab and then **apply update**. With Docker Compose:
 
 ```
 docker compose pull
 docker compose up -d
 ```
 
-You can do this at any time. Expunge finishes the email it is working on and goes on after the restart. No broker is contacted twice.
+You can do this at any time. Expunge finishes the email it is working on and goes on after the restart. No company is contacted twice.
+
+### From v0.1.0 to v0.2.0
+
+- Make a backup first. v0.2.0 changes the database, and v0.1.0 can't read it afterwards.
+- Open `/admin` within 30 minutes after the update and choose your password.
+- Everybody now has a personal link, which the dashboard shows. Send it to the people who have an access token. Their token still works too, if they paste it on the start page.
+- If `EXPUNGE_DAILY_TOTAL` is set, remove it or set it to `auto`. Otherwise the limit stays at that number and doesn't rise by itself.
 
 ## Known limits
 
-- About a third of the 1,642 brokers in Delistd's list have no email address and are never contacted.
-- Brokers can ignore a request, or list someone again later. "Deleted" is what the broker says. Expunge can't check it.
-- Some brokers may distrust one address that writes for several people, and ask for proof.
+- About a third of the 1,642 companies in Delistd's list have no email address and are never contacted.
+- Companies can ignore a request, or list someone again later. "Deleted" is what the company says. Expunge can't check it.
+- Some companies may distrust one address that writes for several people, and ask for proof.
 - There is one Gmail account. If Google blocks it, everything stops.
 - All letters are in English. Switzerland isn't supported yet, because it needs a letter of its own.
-- If the server crashes in the middle of an email, Expunge can't know whether it arrived. It doesn't try again, and counts that broker as "Still open or unclear" unless it answers.
+- If the server crashes in the middle of an email, Expunge can't know whether it arrived. It doesn't try again, and counts that company as "Still open or unclear" unless it answers.
 
 ## For developers
 
@@ -213,12 +229,13 @@ The program is written in Go. It keeps its data in SQLite and calls Delistd only
 | Folder | What is in it |
 |---|---|
 | `cmd/expunge` | The program and its commands |
-| `internal/web` | The pages |
+| `internal/web` | The pages and the dashboard |
 | `internal/worker` | Queue, limits, sending, reading answers, deleting |
 | `internal/store` | The database. It also enforces the most important rules, such as "no email without a signature" |
+| `internal/mail` | The emails to people |
 | `internal/delistd` | Runs Delistd |
 | `internal/mailbox` | Sorts the shared inbox by person |
-| `internal/brokers` | Delistd's broker lists and who is contacted |
+| `internal/brokers` | Delistd's lists of companies and who is contacted |
 | `internal/testmail` | A fake Gmail account for the tests |
 
 Run all tests, with the real Delistd and the fake Gmail account:
@@ -227,6 +244,19 @@ Run all tests, with the real Delistd and the fake Gmail account:
 docker build --target test .
 ```
 
-`internal/web/checklist_test.go` proves the rules that matter most: no email without a signature, never more than the daily limits, never the same broker twice.
+`internal/web/checklist_test.go` proves the rules that matter most: no email without a signature, never more than the daily limits, never the same company twice.
 
-To move to a newer Delistd, run `scripts/update-delistd.sh v3.11.0` and then the tests. This updates the program and the broker lists together.
+A release on GitHub builds the image and puts it at `ghcr.io/ricolehn/expunge`:
+
+| GitHub release | Example | Image tags |
+|---|---|---|
+| Normal release | `v1.3.4` | `latest`, `v1.3.4` |
+| Pre-release | `v1.4.0-beta2` | `beta`, `v1.4.0-beta2` |
+
+The image is as public as this repository. It contains only the program, no settings and no data. You can also build it yourself from a copy of this repository:
+
+```
+docker build -t ghcr.io/ricolehn/expunge:latest .
+```
+
+To move to a newer Delistd, run `scripts/update-delistd.sh v3.11.0` and then the tests. This updates the program and the lists of companies together.

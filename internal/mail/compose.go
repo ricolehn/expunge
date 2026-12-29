@@ -67,8 +67,11 @@ const ReportedNote = "“Deleted” is what the company told us. Expunge can't c
 // TestNote goes wherever a test run shows results.
 const TestNote = "This is a test run. No company was contacted, and the answers are made up to show you what a real result looks like."
 
-// Date is how days are written everywhere.
-func Date(t time.Time) string { return t.Format("2 January 2006") }
+// Date is how days are written everywhere, in the time zone of the server (TZ).
+func Date(t time.Time) string { return t.Local().Format("2 January 2006") }
+
+// Moment is a day with the time.
+func Moment(t time.Time) string { return t.Local().Format("2 January 2006, 15:04 MST") }
 
 func (w Writer) doc(preview string) *doc { return &doc{badge: w.badge, preview: preview} }
 

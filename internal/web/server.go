@@ -150,7 +150,7 @@ func (s *Server) load() error {
 	base, err := template.New("").Funcs(template.FuncMap{
 		"asset":  func(name string) string { return "/static/" + name + "?v=" + s.assets[name].version },
 		"date":   mail.Date,
-		"moment": func(t time.Time) string { return t.UTC().Format("2 January 2006, 15:04") + " UTC" },
+		"moment": mail.Moment,
 		"field":  newField,
 		"lines":  func(l []string) string { return strings.Join(l, "\n") },
 		"num":    number,
