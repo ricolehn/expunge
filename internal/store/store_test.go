@@ -671,6 +671,31 @@ func TestDirectory(t *testing.T) {
 	}
 }
 
+// Some companies on the list share an address or a domain. Only answers from
+// there are unclear, not those from an address that one of them has alone.
+func TestDirectoryWithASharedSender(t *testing.T) {
+	f := open(t)
+	runs := map[string]string{}
+	for _, name := range []string{"first", "second"} {
+		runs[name] = f.queued(name+"@private.example", false)
+		_, err := f.Promote(f.ctx, 2, false, func(*Run) []brokers.Broker {
+			return []brokers.Broker{{ID: name, Name: name, Email: "privacy@shared.example", Website: "https://" + name + ".example", Region: "eu"}}
+		}, plain)
+		f.ok(err)
+		_, err = f.send(runs[name], wide)
+		f.ok(err)
+	}
+	d, err := f.Directory(f.ctx, func(string) []string { return nil })
+	f.ok(err)
+	for from, want := range map[string]string{
+		"privacy@shared.example": "", "shared.example": "", "first.example": runs["first"], "second.example": runs["second"],
+	} {
+		if got, known := d.Senders[from]; !known || got != want {
+			t.Errorf("mail from %s belongs to %q (known: %v), want %q", from, got, known, want)
+		}
+	}
+}
+
 func TestAdminNoticeOnceADay(t *testing.T) {
 	f := open(t)
 	for range 3 {

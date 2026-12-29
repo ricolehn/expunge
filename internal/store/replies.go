@@ -148,10 +148,11 @@ func (s *Store) Directory(ctx context.Context, domains func(brokerID string) []s
 		}
 		live[broker]++
 		for _, from := range strings.Fields(senders) {
+			who := run
 			if other, seen := d.Senders[from]; seen && other != run {
-				run = ""
+				who = ""
 			}
-			d.Senders[from] = run
+			d.Senders[from] = who
 		}
 		return nil
 	}, `SELECT q.run_id, q.broker_id, q.message_id, q.domains FROM requests q JOIN runs r ON r.id = q.run_id
