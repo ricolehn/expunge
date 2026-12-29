@@ -31,7 +31,7 @@ Publish a release on GitHub. This builds the image and puts it at `ghcr.io/ricol
 | Normal release | `v1.3.4` | `latest`, `v1.3.4` |
 | Pre-release | `v1.4.0-beta2` | `beta`, `v1.4.0-beta2` |
 
-After the first release the image is private. Either set the package to public on GitHub, or log in on the server with `docker login ghcr.io`.
+The image is public, because this repository is. It contains only the program, no settings and no data. If the server can't download it, the package may still be private: set it to public on GitHub, or log in on the server with `docker login ghcr.io`.
 
 You can also build it yourself from a copy of this repository, without a release:
 
