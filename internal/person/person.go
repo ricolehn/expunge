@@ -105,13 +105,13 @@ func (d *Details) Merge(step Step, in Details, shared string) map[string]string 
 	case StepContact:
 		d.Email = text("email", in.Email, true)
 		if d.Email != "" {
-			if msg := checkEmail(d.Email, shared); msg != "" {
+			if msg := CheckEmail(d.Email, shared); msg != "" {
 				bad["email"] = msg
 			}
 		}
 		d.OtherEmails = slices.DeleteFunc(list("other_emails", in.OtherEmails), func(e string) bool { return strings.EqualFold(e, d.Email) })
 		for _, e := range d.OtherEmails {
-			if msg := checkEmail(e, shared); msg != "" {
+			if msg := CheckEmail(e, shared); msg != "" {
 				bad["other_emails"] = e + ": " + msg
 			}
 		}
@@ -153,7 +153,9 @@ func squash(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
-func checkEmail(addr, shared string) string {
+// CheckEmail returns what is wrong with an address, or "". shared is Expunge's
+// own address, which nobody can use for themselves.
+func CheckEmail(addr, shared string) string {
 	const wrong = "This is not a complete email address."
 	a, err := mail.ParseAddress(addr)
 	if err != nil || a.Address != addr || len(addr) > 254 || strings.ContainsAny(addr, " ,;<>\"()") {

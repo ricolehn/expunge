@@ -480,9 +480,9 @@ func (s *Store) ids(ctx context.Context, query string, args ...any) ([]string, e
 	return out, rows.Err()
 }
 
-// contactMemory is how long the anonymous record of broker emails is kept. It
+// ContactMemory is how long the anonymous record of broker emails is kept. It
 // tells whether an answer without a reference can only be about one person.
-const contactMemory = 180 * 24 * time.Hour
+const ContactMemory = 180 * 24 * time.Hour
 
 // Tidy removes what nobody needs any more.
 func (s *Store) Tidy(ctx context.Context) error {
@@ -496,7 +496,7 @@ func (s *Store) Tidy(ctx context.Context) error {
 			{`DELETE FROM confirmations WHERE expires_at <= ?`, now},
 			{`DELETE FROM tokens WHERE run_id IS NULL AND coalesce(revoked_at, expires_at) <= ?`, now.Add(-30 * 24 * time.Hour)},
 			{`UPDATE contacts SET person = NULL WHERE person IS NOT NULL AND finished_at <= ?`, now.Add(-24 * time.Hour)},
-			{`DELETE FROM contacts WHERE run_id IS NULL AND finished_at <= ?`, now.Add(-contactMemory)},
+			{`DELETE FROM contacts WHERE run_id IS NULL AND finished_at <= ?`, now.Add(-ContactMemory)},
 			{`DELETE FROM outbox WHERE run_id IS NULL AND sent_at <= ?`, now.Add(-30 * 24 * time.Hour)},
 		} {
 			if _, err := tx.Exec(q.query, q.before.UnixMilli()); err != nil {

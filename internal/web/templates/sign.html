@@ -1,0 +1,21 @@
+{{define "main"}}{{with .Data}}
+<h1>Your authorization</h1>
+<p class="lead">Expunge needs your permission to write to {{num .Companies}} companies in your name. Please read this and sign.</p>
+<form class="card" method="post" action="/sign">
+<div class="paper">
+{{range .Text}}<p>{{.}}</p>
+{{end}}</div>
+{{if .Offered}}<p class="small">US companies are {{if .US}}included{{else}}not included{{end}}. <a href="/us">Change this</a></p>{{end}}
+<input type="hidden" name="us" value="{{if .US}}yes{{else}}no{{end}}">
+{{template "signature" .Signature}}
+<button>Sign and start</button>
+</form>
+<details>
+<summary><span>Read the letter the companies get</span></summary>
+<p>Your details are partly hidden here, but not in the real letter.</p>
+<pre class="mail"><strong>{{.Subject}}</strong>
+{{.Letter}}</pre>
+</details>
+{{template "why" .}}
+{{template "start-over"}}
+{{end}}{{end}}

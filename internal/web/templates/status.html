@@ -1,0 +1,32 @@
+{{define "main"}}{{$dry := .Dry}}{{with .Data}}
+<div data-live="20">
+{{with .Phases}}<ol class="steps" aria-label="Phases of your run">
+{{- range .}}
+<li{{if .Done}} class="done"{{else if .Current}} class="now" aria-current="step"{{end}}><span>{{.Name}}{{if .Done}}<span class="hidden"> (done)</span>{{end}}</span></li>
+{{- end}}
+</ol>{{end}}
+<h1>{{.Headline}}</h1>
+<p class="lead">{{.Text}}</p>
+{{if not .Paused.IsZero}}<p class="note important"><strong>Sending is paused until {{date .Paused}}, {{.Paused.UTC.Format "15:04"}} UTC</strong>, because the email account doesn't take more emails at the moment. It goes on by itself.</p>{{end}}
+{{if or .Meter (not .Expected.IsZero) (not .Removed.IsZero)}}
+<div class="card">
+{{with .Meter}}{{template "meter" .}}{{end}}
+<dl class="facts">
+{{if not .Expected.IsZero}}<div><dt>Summary expected</dt><dd>around {{date .Expected}}</dd></div>{{end}}
+{{if not .Removed.IsZero}}<div><dt>Your data is deleted</dt><dd>on {{date .Removed}}</dd></div>{{end}}
+<div><dt>US companies</dt><dd>{{if .US}}included{{else}}not included{{end}}{{if .CanChange}} · <a href="/us">Change</a>{{end}}</dd></div>
+</dl>
+</div>
+{{end}}
+{{with .Numbers}}
+<section class="card">
+<h2>Answers so far</h2>
+{{template "numbers" .}}
+<p class="small">Many companies never answer, so a high number of “No response” is normal.</p>
+</section>
+{{end}}
+</div>
+{{if ne .State "cancelled"}}{{template "why" .}}{{end}}
+{{with .Mails}}{{template "mails" .}}{{end}}
+<p class="small">You can {{if ne .State "cancelled"}}cancel the run or {{end}}delete everything at any time under <a href="/data">My data</a>.</p>
+{{end}}{{end}}

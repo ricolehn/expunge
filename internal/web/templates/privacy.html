@@ -1,0 +1,49 @@
+{{define "main"}}{{$operator := .Operator}}{{$admin := .Admin}}{{with .Data}}
+<article>
+<h1>Privacy notice</h1>
+<p class="lead">Expunge asks companies to delete your data. For that it has to store some of it and give it to these companies. This page says what, why, and for how long.</p>
+
+<h2>Who is responsible</h2>
+<p>{{$operator}} runs this website and is responsible for your data. Contact: <a href="mailto:{{$admin}}">{{$admin}}</a></p>
+
+<h2>What is stored</h2>
+<ul>
+<li><strong>The details you enter.</strong> Only your name, email address and country are required.</li>
+<li><strong>Your signed authorization:</strong> its text, your typed name and the date.</li>
+<li><strong>The requests and the answers:</strong> which companies were contacted and when, what they answered, and the emails themselves.</li>
+<li><strong>Your access token,</strong> only as a fingerprint that the token can't be read from, and a note that says whom it was made for.</li>
+</ul>
+<p>Expunge never asks for ID documents, ID numbers or passwords.</p>
+
+<h2>What it is used for</h2>
+<p>Only to send the requests you signed for, to read the answers and to tell you the results. The legal basis is your consent, which you give with your signature (Article 6(1)(a) of the GDPR or UK GDPR). You can take it back at any time by cancelling the run or deleting everything under “My data”. There is no advertising, no tracking and no automated decision about you.</p>
+
+<h2>Who receives it</h2>
+<ul>
+<li><strong>Every company that is contacted</strong> receives all the details you entered, also if it has nothing about you. These are {{.Reach.Always}} European and worldwide companies{{if .OfferUS}}, and {{.Reach.US}} more in the US if you choose that{{end}}. Some of the worldwide companies are outside Europe too, where privacy laws can be weaker. Nothing is sent before you have confirmed your email address and signed.</li>
+<li><strong>{{.Provider}}</strong> transports and stores the emails to the companies, their answers and the emails to you, and may do so outside Europe.</li>
+<li><strong>{{$operator}}</strong> can read everything that is stored here, including all answers from the companies.</li>
+</ul>
+<p>Nobody else receives your data.</p>
+
+<h2>How long it is kept</h2>
+<ul>
+<li>Everything about you is deleted {{.KeepDays}} days after your summary, or {{.KeepDays}} days after you cancel or stop filling in the form. This includes the emails in the mailbox.</li>
+<li>With “Delete everything” this happens right away. The last copies in the mailbox are removed within a few minutes. Copies in backups disappear when the backups are replaced.</li>
+<li>If a company answers after that, the answer is deleted when it arrives.</li>
+<li>Emails that companies have already received can't be taken back.</li>
+</ul>
+<p>Three things stay a little longer, without your name or address:</p>
+<ul>
+<li>the total numbers of finished runs, for example how many companies answered,</li>
+<li>for one day, a fingerprint of your email address, so that nobody can get around the daily limit for emails by starting again,</li>
+<li>for {{.MemoryDays}} days, which companies were contacted at what time, but not for whom. This helps to sort late answers.</li>
+</ul>
+
+<h2>Cookies</h2>
+<p>There is one cookie. It keeps you logged in for up to 24 hours. Your IP address is only kept in memory for a few minutes after a failed login, to stop people from guessing tokens. The web server in front of Expunge may keep its own log.</p>
+
+<h2>Your rights</h2>
+<p>You can ask for a copy of your data, for a correction, for deletion, for a restriction or for your data in a common file format, and you can object to its use. You can delete everything yourself under “My data”. For everything else, write to <a href="mailto:{{$admin}}">{{$admin}}</a>. You can also complain to the data protection authority of your country.</p>
+</article>
+{{end}}{{end}}

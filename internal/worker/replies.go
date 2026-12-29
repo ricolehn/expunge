@@ -46,7 +46,7 @@ func (w *Worker) replies(ctx context.Context) (time.Time, error) {
 	}
 	var errs []error
 	for _, r := range runs {
-		if r.DryRun || r.Deleting {
+		if r.DryRun {
 			continue
 		}
 		if err := w.read(ctx, r); err != nil {

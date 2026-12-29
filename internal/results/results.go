@@ -160,6 +160,14 @@ func Link(b delistd.BrokerReport) string {
 	return url
 }
 
+// Of is the current group of a broker that was contacted.
+func Of(q store.Request) Group {
+	if g := Group(q.Result); slices.Contains(Groups, g) {
+		return g
+	}
+	return Judge(q, delistd.BrokerReport{}).Group // no reply has been looked at yet
+}
+
 // Item is one broker in the summary.
 type Item struct{ Name, Website, URL string }
 
@@ -207,10 +215,7 @@ func Summarize(requests []store.Request) *Summary {
 			s.Settled = false
 			continue
 		}
-		g := Group(q.Result)
-		if !slices.Contains(Groups, g) { // no reply has been looked at yet
-			g = Judge(q, delistd.BrokerReport{}).Group
-		}
+		g := Of(q)
 		i := Item{Name: q.Name, Website: q.Website, URL: q.ResultURL}
 		s.All.add(g, i)
 		if q.US {

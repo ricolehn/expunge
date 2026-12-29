@@ -33,7 +33,7 @@ func TestNothingWithoutConfirmationAndSignature(t *testing.T) {
 		t.Error("the confirmation emails didn't go out, so the test proves nothing")
 	}
 
-	f.ok(s.Sign(ctx, id, "Bob Test-Surname", "I authorise.", false))
+	f.ok(s.Sign(ctx, id, "Bob Test-Surname", "I authorize.", false))
 	f.until("sent", day, func() bool { return f.state(id) == store.StateWaiting })
 	if len(f.sent) != 6 {
 		t.Errorf("%d emails after the signature, want 6", len(f.sent))
@@ -41,35 +41,38 @@ func TestNothingWithoutConfirmationAndSignature(t *testing.T) {
 }
 
 // 2. A person never gets more than 200 broker emails in any 24 hours. The
-// numbers are smaller here; the test in the store package uses the real ones.
+// numbers are smaller here; a test in the store package uses the real ones.
 func TestDailyLimits(t *testing.T) {
-	f := setup(t, 36, 0, func(c *config.Config) { c.DailyPerUser, c.DailyTotal = 10, 16 })
-	f.person("Alice", false)
-	f.person("Bob", false)
-	f.until("sent", 10*day, func() bool { return len(f.sent) == 72 })
-	most, mostTotal := 0, 0
-	for i, a := range f.sent {
-		per := map[string]int{}
-		total := 0
-		for _, b := range f.sent[i:] {
-			if b.at.Sub(a.at) < day {
-				per[b.run]++
-				total++
-				most = max(most, per[b.run])
+	for name, c := range map[string]struct{ perPerson, total, mostPerPerson, mostTotal int }{
+		"of a person":    {10, 40, 10, 20},
+		"of the account": {10, 14, 7, 14},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := setup(t, 24, 0, func(conf *config.Config) { conf.DailyPerUser, conf.DailyTotal = c.perPerson, c.total })
+			f.person("Alice", false)
+			f.person("Bob", false)
+			f.until("sent", 10*day, func() bool { return len(f.sent) == 48 })
+			most, mostTotal := 0, 0
+			for i, a := range f.sent {
+				per := map[string]int{}
+				total := 0
+				for _, b := range f.sent[i:] {
+					if b.at.Sub(a.at) < day {
+						per[b.run]++
+						total++
+						most = max(most, per[b.run])
+					}
+				}
+				mostTotal = max(mostTotal, total)
+				if i > 0 && a.at.Sub(f.sent[i-1].at) < 30*time.Second {
+					t.Errorf("only %v between two emails", a.at.Sub(f.sent[i-1].at))
+				}
 			}
-		}
-		mostTotal = max(mostTotal, total)
-		if i > 0 && a.at.Sub(f.sent[i-1].at) < 30*time.Second {
-			t.Errorf("only %v between two emails", a.at.Sub(f.sent[i-1].at))
-		}
-	}
-	took := f.sent[len(f.sent)-1].at.Sub(f.sent[0].at)
-	t.Logf("72 emails in %v, at most %d a day per person, %d in total", took, most, mostTotal)
-	if most > 10 || mostTotal > 16 {
-		t.Errorf("busiest 24 hours: %d emails for one person, %d in total", most, mostTotal)
-	}
-	if most < 8 || mostTotal < 15 || took > 5*day {
-		t.Error("the limits are not used, so sending takes longer than it has to")
+			// Reaching the limits matters too, or it takes longer than it has to.
+			if most != c.mostPerPerson || mostTotal != c.mostTotal {
+				t.Errorf("busiest 24 hours: %d emails for one person and %d in total, want %d and %d", most, mostTotal, c.mostPerPerson, c.mostTotal)
+			}
+		})
 	}
 }
 

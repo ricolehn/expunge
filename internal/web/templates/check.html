@@ -1,0 +1,32 @@
+{{define "main"}}{{with .Data}}
+<p class="eyebrow">Part {{.Number}} of {{.Of}}</p>
+<h1>Is everything right?</h1>
+<p class="lead">This is what the companies get. After this step, your details are only shown partly, in case somebody else finds your token.</p>
+<div class="card">
+<div class="head"><h2>Who you are</h2><a href="/details/name?then=check">Change<span class="hidden"> your name and country</span></a></div>
+<dl class="facts">
+<div><dt>Name</dt><dd>{{.D.FullName}}</dd></div>
+<div><dt>Previous or other names</dt><dd>{{range .D.PreviousNames}}{{.}}<br>{{else}}<span class="none">none</span>{{end}}</dd></div>
+<div><dt>Country</dt><dd>{{.CountryName}}</dd></div>
+</dl>
+<div class="head"><h2>How companies know you</h2><a href="/details/contact?then=check">Change<span class="hidden"> your email addresses and phone number</span></a></div>
+<dl class="facts">
+<div><dt>Email address</dt><dd>{{.D.Email}}</dd></div>
+<div><dt>Other email addresses</dt><dd>{{range .D.OtherEmails}}{{.}}<br>{{else}}<span class="none">none</span>{{end}}</dd></div>
+<div><dt>Phone number</dt><dd>{{with .D.Phone}}{{.}}{{else}}<span class="none">none</span>{{end}}</dd></div>
+</dl>
+<div class="head"><h2>Where you live</h2><a href="/details/address?then=check">Change<span class="hidden"> your address and date of birth</span></a></div>
+<dl class="facts">
+<div><dt>Address</dt><dd>{{with .D.Street}}{{.}}<br>{{end}}{{with .D.PostalCode}}{{.}} {{end}}{{.D.City}}{{with .D.State}}<br>{{.}}{{end}}{{if not (or .D.Street .D.PostalCode .D.City .D.State)}}<span class="none">none</span>{{end}}</dd></div>
+<div><dt>Previous addresses</dt><dd>{{range .D.PreviousAddresses}}{{.}}<br>{{else}}<span class="none">none</span>{{end}}</dd></div>
+<div><dt>Date of birth</dt><dd>{{with .D.BirthDate}}{{.}}{{else}}<span class="none">none</span>{{end}}</dd></div>
+</dl>
+</div>
+<p class="note important"><strong>Every company we contact gets all of these details</strong>, also the ones that have nothing about you. Nothing is sent before you have confirmed your email address and signed the authorization.</p>
+<form method="post" action="/submit">
+<div class="buttons">
+<button>Yes, send me the confirmation link</button>
+<a class="button second" href="{{.Back}}">Back</a>
+</div>
+</form>
+{{end}}{{end}}

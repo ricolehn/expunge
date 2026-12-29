@@ -13,11 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/emersion/go-smtp"
+
 	"github.com/ricolehn/expunge/internal/brokers"
 	"github.com/ricolehn/expunge/internal/config"
-	"github.com/ricolehn/expunge/internal/delistd"
-	"github.com/ricolehn/expunge/internal/mail"
-	"github.com/ricolehn/expunge/internal/mailbox"
 	"github.com/ricolehn/expunge/internal/person"
 	"github.com/ricolehn/expunge/internal/store"
 	"github.com/ricolehn/expunge/internal/testmail"
@@ -28,6 +27,10 @@ const day = 24 * time.Hour
 // The real Delistd doesn't know about the clock of these tests. For it, a week
 // of sending happens within seconds.
 func init() { limitMargin = 100_000 }
+
+var realMargin = limitMargin
+
+var errSpam = &smtp.SMTPError{Code: 550, EnhancedCode: smtp.EnhancedCode{5, 7, 1}, Message: "This message was blocked because its content presents a potential security issue."}
 
 // fixture is a complete Expunge without the web pages: the real Delistd, a
 // fake Gmail account and a clock that jumps to whenever something is due.
@@ -85,14 +88,10 @@ func testConfig(g *testmail.Gmail, dir string) *config.Config {
 	}
 }
 
-func newWorker(t testing.TB, cfg *config.Config, s *store.Store, list *brokers.List, g *testmail.Gmail, bin string, log *slog.Logger) *Worker {
-	t.Helper()
-	conf := &tls.Config{RootCAs: g.RootCAs}
-	return &Worker{Config: cfg, Store: s, Brokers: list, Log: log,
-		Delistd: &delistd.Program{Path: bin, Home: cfg.DelistdHome(), MachineID: cfg.MachineID()},
-		Mailbox: &mailbox.Account{Host: g.Host, Port: g.IMAPPort, Login: g.Address, Password: cfg.Mail.Password, TLS: conf},
-		SMTP:    &mail.Sender{Host: g.Host, Port: g.SMTPPort, Login: g.Address, Password: cfg.Mail.Password, ReplyTo: cfg.AdminEmail, Domain: cfg.BaseURL.Host, TLS: conf},
-	}
+func newWorker(cfg *config.Config, s *store.Store, list *brokers.List, conf *tls.Config, bin string, log *slog.Logger) *Worker {
+	w := New(cfg, s, list, log)
+	w.Delistd.Path, w.Mailbox.TLS, w.SMTP.TLS = bin, conf, conf
+	return w
 }
 
 func setup(t *testing.T, european, american int, change func(*config.Config)) *fixture {
@@ -101,7 +100,10 @@ func setup(t *testing.T, european, american int, change func(*config.Config)) *f
 	bin := testmail.Delistd(t)
 	g := testmail.New(t)
 	dir := t.TempDir()
-	f := &fixture{T: t, g: g, cfg: testConfig(g, dir), clock: time.Now().Truncate(time.Second), answers: map[string]func(testmail.Email){}, brokers: map[string]brokers.Broker{}}
+	// A little ahead of the real clock, which Delistd uses: it takes an answer
+	// that seems older than the request for one to an earlier request.
+	clock := time.Now().Truncate(time.Second).Add(time.Hour)
+	f := &fixture{T: t, g: g, cfg: testConfig(g, dir), clock: clock, answers: map[string]func(testmail.Email){}, brokers: map[string]brokers.Broker{}}
 	f.start = f.clock
 	if change != nil {
 		change(f.cfg)
@@ -147,7 +149,7 @@ func (f *fixture) restart(bin ...string) {
 		}
 		return a
 	}}))
-	f.w = newWorker(f, f.cfg, s, list, f.g, path, log)
+	f.w = newWorker(f.cfg, s, list, &tls.Config{RootCAs: f.g.RootCAs}, path, log)
 }
 
 // testLog shows the log of a failed test, and makes sure that nothing personal
@@ -207,7 +209,7 @@ func (f *fixture) person(name string, us bool) string {
 	_, err := s.ConfirmEmail(ctx, secret)
 	f.ok(err)
 	f.ok(s.ChooseUS(ctx, id, us))
-	f.ok(s.Sign(ctx, id, name+" Test-Surname", "I authorise.", us))
+	f.ok(s.Sign(ctx, id, name+" Test-Surname", "I authorize.", us))
 	return id
 }
 
@@ -243,6 +245,9 @@ func (f *fixture) mail() {
 		}
 		f.ok(err)
 		f.w.SendMail(f.Context())
+		if f.cfg.DryRun {
+			return // it stays in the outbox
+		}
 	}
 }
 

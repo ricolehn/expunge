@@ -67,14 +67,15 @@ func (w Writer) Confirm(_ *store.Run, secret string) store.Message {
 func (w Writer) Queued(r *store.Run, position int) store.Message {
 	var d doc
 	d.p("Hello %s,", r.Details.FirstName)
-	d.p("thank you, your authorization is signed. Expunge sends requests for %s at a time, so you are in a queue.", people(w.Config.MaxActive))
+	d.p("thank you, your authorization is signed. Expunge sends requests for %s at a time, so you are in a queue.", People(w.Config.MaxActive))
 	d.p("You are number %d in the queue.", position)
 	d.p("It starts by itself when it's your turn, and you'll get an email then. You don't need to do anything.")
 	d.button("See your status", w.Config.URL(""))
 	return d.message("You are in the queue", w.footer())
 }
 
-func people(n int) string {
+// People writes a small number of people in words.
+func People(n int) string {
 	switch n {
 	case 1:
 		return "one person"

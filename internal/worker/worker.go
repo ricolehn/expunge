@@ -12,8 +12,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math/rand/v2"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -50,6 +52,16 @@ type Worker struct {
 type failures struct {
 	count int
 	retry time.Time
+}
+
+// New connects the parts the way the settings say.
+func New(c *config.Config, s *store.Store, list *brokers.List, log *slog.Logger) *Worker {
+	m := c.Mail
+	return &Worker{Config: c, Store: s, Brokers: list, Log: log,
+		Delistd: &delistd.Program{Path: c.Delistd, Home: c.DelistdHome(), MachineID: c.MachineID()},
+		Mailbox: &mailbox.Account{Host: m.IMAPHost, Port: m.IMAPPort, Login: m.Address, Password: m.Password},
+		SMTP:    &mail.Sender{Host: m.SMTPHost, Port: m.SMTPPort, Login: m.Address, Password: m.Password, ReplyTo: c.AdminEmail, Domain: c.BaseURL.Hostname()},
+	}
 }
 
 func (w *Worker) init() {
@@ -90,10 +102,14 @@ func (w *Worker) Run(ctx context.Context) {
 	wg.Wait()
 }
 
+// longestWait is how long it takes at most until the worker notices what a
+// command of the operator changed in the database.
+const longestWait = 30 * time.Second
+
 func (w *Worker) loop(ctx context.Context, wake <-chan struct{}, step func(context.Context) time.Time) {
 	for ctx.Err() == nil {
 		next := step(ctx)
-		wait := time.NewTimer(max(20*time.Millisecond, next.Sub(w.now())))
+		wait := time.NewTimer(min(longestWait, max(20*time.Millisecond, next.Sub(w.now()))))
 		select {
 		case <-ctx.Done():
 		case <-wake:
@@ -163,9 +179,11 @@ func (w *Worker) failed(ctx context.Context, job string, err error) time.Time {
 	f.count++
 	f.retry = w.now().Add(retryJob)
 	w.Log.Error("failed, trying again in 10 minutes", "job", job, "error", err)
-	if f.count == tellAdminAt || errors.Is(err, mailbox.ErrLogin) {
-		w.tellAdmin(ctx, "failing: "+job, "something doesn't work",
-			fmt.Sprintf("This has failed several times in a row: %s.", job),
+	if f.count >= tellAdminAt || errors.Is(err, mailbox.ErrLogin) {
+		// One email a day about everything, because one cause usually stops
+		// several jobs.
+		w.tellAdmin(ctx, "failing", "something doesn't work",
+			fmt.Sprintf("This doesn't work at the moment: %s.", strings.Join(slices.Sorted(maps.Keys(w.failures)), "; ")),
 			fmt.Sprintf("The last error was: %v", err),
 			"Expunge keeps trying every 10 minutes. The log and “expunge check” may tell you more.")
 	}
@@ -288,7 +306,7 @@ func (w *Worker) rehearse(ctx context.Context) (time.Time, error) {
 	}
 	var again time.Time
 	for _, r := range runs {
-		if !r.DryRun || r.Deleting {
+		if !r.DryRun {
 			continue
 		}
 		if r.State == store.StateSending {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/ricolehn/expunge/internal/brokers"
 	"github.com/ricolehn/expunge/internal/letter"
+	"github.com/ricolehn/expunge/internal/person"
 	"github.com/ricolehn/expunge/internal/testmail"
 )
 
@@ -265,6 +266,34 @@ func TestErrorTexts(t *testing.T) {
 	f.mail.AfterData(nil)
 	f.mail.Stop()
 	check("us-corp", "server gone", false)
+}
+
+// The website shows people the letter before they sign. It has to be the one
+// that Delistd sends, for every country and with all fields or only the
+// required ones.
+func TestShownLetterIsTheRealOne(t *testing.T) {
+	f := start(t)
+	check := func(d person.Details) {
+		t.Helper()
+		l := letter.Letter{Country: d.Country, Tag: tag, SignedAt: signedAt}
+		f.must(f.run.Remove())
+		f.setup.Letter = l.Template()
+		f.setup.Person = Person{FirstName: d.FirstName, LastName: d.LastName, NameVariants: d.PreviousNames, Emails: d.Emails(), Phone: d.Phone,
+			Address: d.Street, City: d.City, State: d.State, PostalCode: d.PostalCode, Country: d.Country, PreviousAddresses: d.PreviousAddresses, DateOfBirth: d.BirthDate}
+		f.write()
+		got := f.send("acme")
+		subject, body, err := l.Show(d, replyTo, "Acme Data GmbH")
+		f.must(err)
+		if strings.TrimSpace(got.Text) != strings.TrimSpace(body) || got.Subject != subject {
+			t.Errorf("%s: shown\n%s\n%s\nbut sent\n%s\n%s", d.Country, subject, body, got.Subject, got.Text)
+		}
+	}
+	for _, c := range person.Countries {
+		check(person.Details{FirstName: "Zoë", LastName: "Müller", Email: "zoe@private.example", Country: c.Code})
+	}
+	check(person.Details{FirstName: "Zoë", LastName: "O'Brien & Söhne", Email: "zoe@private.example", OtherEmails: []string{"a@b.example", "c@d.example"}, Country: "GB",
+		PreviousNames: []string{"Zoe One", "Zoe <Two>"}, Phone: "+44 20 123456", Street: "1 High Street", City: "Leeds", State: "West Yorkshire", PostalCode: "LS1",
+		PreviousAddresses: []string{"2 Old Road, York", "3 Low Road, Hull"}, BirthDate: "1990-04-23"})
 }
 
 // If the connection breaks after the letter went out, nobody can know whether

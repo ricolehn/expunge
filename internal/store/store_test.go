@@ -90,7 +90,7 @@ func (f *fixture) queued(email string, us bool) string {
 	if us {
 		f.ok(f.ChooseUS(f.ctx, id, true))
 	}
-	f.ok(f.Sign(f.ctx, id, "A Test", "I authorise.", us))
+	f.ok(f.Sign(f.ctx, id, "A Test", "I authorize.", us))
 	f.now = f.now.Add(time.Second)
 	return id
 }
@@ -197,7 +197,7 @@ func TestNothingWithoutConsent(t *testing.T) {
 	f := open(t)
 	id, secret := f.draft("alice@private.example", false)
 
-	f.is(f.Sign(f.ctx, id, "A Test", "I authorise.", false), ErrState) // not confirmed
+	f.is(f.Sign(f.ctx, id, "A Test", "I authorize.", false), ErrState) // not confirmed
 	f.is(f.ChooseUS(f.ctx, id, true), ErrState)
 	for _, state := range []State{StateQueued, StateSending, StateWaiting, StateComplete} {
 		if _, err := f.db.Exec(`UPDATE runs SET state = ? WHERE id = ?`, string(state), id); err == nil {
@@ -212,8 +212,8 @@ func TestNothingWithoutConsent(t *testing.T) {
 	if r := f.promote(2, 3); r != nil {
 		t.Fatalf("%s started", r.ID)
 	}
-	f.is(f.Sign(f.ctx, id, "A Test", "I authorise.", true), ErrState) // the text names another choice than the stored one
-	f.ok(f.Sign(f.ctx, id, "A Test", "I authorise.", false))
+	f.is(f.Sign(f.ctx, id, "A Test", "I authorize.", true), ErrState) // the text names another choice than the stored one
+	f.ok(f.Sign(f.ctx, id, "A Test", "I authorize.", false))
 	if f.state(id) != StateQueued {
 		t.Error("signed but not queued")
 	}
@@ -323,7 +323,7 @@ func TestQueue(t *testing.T) {
 	}
 
 	// Changing the choice in the queue needs a new signature and keeps the place.
-	f.ok(f.ChangeUS(f.ctx, c, "Carol", "I authorise, US included.", true))
+	f.ok(f.ChangeUS(f.ctx, c, "Carol", "I authorize, US included.", true))
 	if pos, _ := f.QueuePosition(f.ctx, c); pos != 1 {
 		t.Errorf("place after the change: %d", pos)
 	}
@@ -360,7 +360,7 @@ func TestDryOnly(t *testing.T) {
 	dry, secret := f.draft("carol@private.example", true)
 	_, err := f.ConfirmEmail(f.ctx, secret)
 	f.ok(err)
-	f.ok(f.Sign(f.ctx, dry, "Carol", "I authorise.", false))
+	f.ok(f.Sign(f.ctx, dry, "Carol", "I authorize.", false))
 
 	r, err := f.Promote(f.ctx, 1, true, func(*Run) []brokers.Broker { return list(3, "eu") }, plain)
 	f.ok(err)

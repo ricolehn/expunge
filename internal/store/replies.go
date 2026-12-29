@@ -174,7 +174,7 @@ func (s *Store) Directory(ctx context.Context, domains func(brokerID string) []s
 			}
 		}
 		return nil
-	}, `SELECT broker_id, count(*) FROM contacts WHERE coalesce(delivered, 1) = 1 AND started_at > ? GROUP BY broker_id`, s.Now().Add(-contactMemory).UnixMilli())
+	}, `SELECT broker_id, count(*) FROM contacts WHERE coalesce(delivered, 1) = 1 AND started_at > ? GROUP BY broker_id`, s.Now().Add(-ContactMemory).UnixMilli())
 	return d, err
 }
 

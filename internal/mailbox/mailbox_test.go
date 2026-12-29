@@ -111,6 +111,10 @@ func TestSort(t *testing.T) {
 			add(box+alice, func(mark string) {
 				f.g.Bounce(testmail.Email{MessageID: toAlice.MessageID, To: mark, Raw: []byte("From: x\r\n\r\n")})
 			})
+			// a mail server that only names the letter's Message-ID
+			add(box+alice, func(mark string) {
+				f.g.Reply(toAlice, testmail.Reply{From: "postmaster@relay.example", To: f.g.Address, NoThread: true, Subject: "Undeliverable", Body: mark + "\nOriginal-Message-ID: " + toAlice.MessageID})
+			})
 			// the text is encoded
 			add(box+alice, func(mark string) {
 				body := base64.StdEncoding.EncodeToString([]byte(mark + " Your request XP-" + strings.ToUpper(alice) + " is done."))

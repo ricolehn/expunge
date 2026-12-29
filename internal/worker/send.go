@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -85,7 +86,7 @@ func (w *Worker) send(ctx context.Context) (time.Time, error) {
 	}
 	var runs []*store.Run
 	for _, r := range all {
-		if !r.DryRun && !r.Deleting {
+		if !r.DryRun {
 			runs = append(runs, r)
 		}
 	}
@@ -233,12 +234,12 @@ func (w *Worker) settle(ctx context.Context, d *delistd.Run, r *store.Run, q *st
 		return time.Time{}, errors.Join(save(store.Outcome{State: store.RequestSent, MessageID: last.MessageID}), w.Store.SetMeta(ctx, metaFailures, ""))
 	case !last.Failed():
 		log.Warn("the mail server didn't confirm this request, so it is not sent again")
-		return time.Time{}, errors.Join(save(store.Outcome{State: store.RequestUnconfirmed, MessageID: last.MessageID}), w.countFailure(ctx))
+		return time.Time{}, errors.Join(save(store.Outcome{State: store.RequestUnconfirmed, MessageID: last.MessageID}), w.countFailure(ctx, q.BrokerID))
 	case last.LimitReached():
 		return time.Time{}, errors.Join(save(store.Outcome{State: store.RequestPlanned, Untouched: true}), w.pause(ctx, pauseRefused, "the mail provider says that the sending limit is reached"))
 	case last.RecipientRefused():
 		log.Info("the mail server doesn't accept this company's address")
-		return time.Time{}, errors.Join(save(store.Outcome{State: store.RequestFailed}), w.countFailure(ctx))
+		return time.Time{}, errors.Join(save(store.Outcome{State: store.RequestFailed}), w.countFailure(ctx, q.BrokerID))
 	}
 
 	// Delistd has one text for everything else, from a cable that isn't
@@ -257,25 +258,28 @@ func (w *Worker) settle(ctx context.Context, d *delistd.Run, r *store.Run, q *st
 		return w.now().Add(wait), save(store.Outcome{State: store.RequestPlanned, Untouched: true})
 	case q.Tries >= maxTries:
 		log.Warn("the mail server refused this request for the last time")
-		return time.Time{}, errors.Join(save(store.Outcome{State: store.RequestFailed}), w.countFailure(ctx))
+		return time.Time{}, errors.Join(save(store.Outcome{State: store.RequestFailed}), w.countFailure(ctx, q.BrokerID))
 	}
 	log.Warn("the mail server refused this request", "try", q.Tries)
-	return time.Time{}, errors.Join(save(store.Outcome{State: store.RequestPlanned, RetryAt: w.now().Add(retryAfter)}), w.countFailure(ctx))
+	return time.Time{}, errors.Join(save(store.Outcome{State: store.RequestPlanned, RetryAt: w.now().Add(retryAfter)}), w.countFailure(ctx, q.BrokerID))
 }
 
-// countFailure pauses if one request after the other fails. Then it isn't
-// about single companies, and going on would only make it worse. After the
-// pause, one more failure is enough to pause again.
-func (w *Worker) countFailure(ctx context.Context) error {
+// countFailure pauses if the requests to several different companies fail one
+// after the other. Then it isn't about the companies, and going on would only
+// make it worse. After the pause, one more failure is enough to pause again.
+func (w *Worker) countFailure(ctx context.Context, broker string) error {
 	v, err := w.Store.Meta(ctx, metaFailures)
 	if err != nil {
 		return err
 	}
-	v += "x"
-	if err := w.Store.SetMeta(ctx, metaFailures, v[:min(len(v), maxFailures)]); err != nil {
+	failed := strings.Fields(v)
+	if !slices.Contains(failed, broker) {
+		failed = append(failed, broker)
+	}
+	if err := w.Store.SetMeta(ctx, metaFailures, strings.Join(failed, " ")); err != nil {
 		return err
 	}
-	if strings.Count(v, "x") >= maxFailures {
+	if len(failed) >= maxFailures {
 		return w.pause(ctx, pauseRefused, "the mail provider refused several requests in a row")
 	}
 	return nil

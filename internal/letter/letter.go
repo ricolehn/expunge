@@ -3,11 +3,14 @@ package letter
 
 import (
 	"strings"
+	"text/template"
 	"time"
+
+	"github.com/ricolehn/expunge/internal/person"
 )
 
 // Authorization is the sentence every person signs. The letter quotes it.
-const Authorization = "I authorise Expunge to ask data brokers on my behalf to delete my personal data, to object to its use, and to read their answers."
+const Authorization = "I authorize Expunge to ask data brokers on my behalf to delete my personal data, to object to its use, and to read their answers."
 
 // refPrefix marks the reference in subjects and letters.
 const refPrefix = "XP-"
@@ -42,6 +45,28 @@ func (l Letter) Template() string {
 	).Replace(law)
 }
 
+// Show returns the email one company gets, so that people can read it before
+// they sign. replyTo is the address answers go to. Delistd fills in the real
+// ones; a test makes sure that both come out the same.
+func (l Letter) Show(d person.Details, replyTo, company string) (subject, body string, err error) {
+	t, err := template.New("letter").Option("missingkey=error").Parse(l.Template())
+	if err != nil {
+		return "", "", err
+	}
+	var out strings.Builder
+	err = t.Execute(&out, map[string]string{
+		"BrokerName": company, "Email": replyTo, "FullName": d.FullName(), "OtherNames": strings.Join(d.PreviousNames, ", "),
+		"OtherEmails": strings.Join(d.Emails(), ", "), "Phone": d.Phone, "Address": d.Street, "City": d.City, "State": d.State,
+		"ZipCode": d.PostalCode, "Country": person.CountryName(d.Country), "OtherAddresses": strings.Join(d.PreviousAddresses, "; "),
+		"DateOfBirth": d.BirthDate,
+	})
+	if err != nil {
+		return "", "", err
+	}
+	subject, body, _ = strings.Cut(strings.TrimPrefix(out.String(), "Subject: "), "\n")
+	return subject, body, nil
+}
+
 const details = `- Name: {{.FullName}}
 {{- if .OtherNames}}
 - Also known as: {{.OtherNames}}
@@ -73,7 +98,7 @@ const details = `- Name: {{.FullName}}
 const eu = `Subject: Erasure request for {{.FullName}} [%REF%]
 Dear {{.BrokerName}} privacy team,
 
-Expunge is writing on behalf of {{.FullName}}, who signed this authorisation on %SIGNED%: "%AUTHORIZATION%"
+Expunge is writing on behalf of {{.FullName}}, who signed this authorization on %SIGNED%: "%AUTHORIZATION%"
 
 Under Article 17 of the General Data Protection Regulation (GDPR), the right to erasure, we ask you to delete all personal data you hold about {{.FullName}}.
 
@@ -102,7 +127,7 @@ Expunge, on behalf of {{.FullName}}
 const uk = `Subject: Erasure request for {{.FullName}} [%REF%]
 Dear {{.BrokerName}} privacy team,
 
-Expunge is writing on behalf of {{.FullName}}, who lives in the United Kingdom and signed this authorisation on %SIGNED%: "%AUTHORIZATION%"
+Expunge is writing on behalf of {{.FullName}}, who lives in the United Kingdom and signed this authorization on %SIGNED%: "%AUTHORIZATION%"
 
 Under Article 17 of the UK General Data Protection Regulation (UK GDPR), read with the Data Protection Act 2018, we ask you to erase all personal data you hold about {{.FullName}} without undue delay. If your processing is also subject to the EU General Data Protection Regulation (Regulation (EU) 2016/679), please treat this as a request under the same Articles of that Regulation.
 

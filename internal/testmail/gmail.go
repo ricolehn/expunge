@@ -103,6 +103,7 @@ type Gmail struct {
 
 	rewriteFrom bool
 	badLogin    bool
+	logins      int
 	refuse      func(from, to string) error
 	afterData   func(Email) error
 	hangUp      func(Email) bool
@@ -229,6 +230,9 @@ func (g *Gmail) Emails() []Email {
 	defer g.mu.Unlock()
 	return slices.Clone(g.sent)
 }
+
+// Logins counts the attempts to log in, over SMTP and IMAP.
+func (g *Gmail) Logins() int { g.mu.Lock(); defer g.mu.Unlock(); return g.logins }
 
 // To lists the accepted messages to one address.
 func (g *Gmail) To(addr string) []Email {
@@ -432,6 +436,7 @@ func (s *smtpSession) Auth(string) (sasl.Server, error) {
 	return sasl.NewPlainServer(func(_, user, pass string) error {
 		s.g.mu.Lock()
 		defer s.g.mu.Unlock()
+		s.g.logins++
 		if s.g.badLogin || !strings.EqualFold(user, s.g.Address) || pass != s.g.Password {
 			return &smtp.SMTPError{Code: 535, EnhancedCode: smtp.EnhancedCode{5, 7, 8}, Message: "Username and Password not accepted."}
 		}
@@ -577,6 +582,7 @@ type imapBackend struct{ g *Gmail }
 func (b imapBackend) Login(_ *imap.ConnInfo, user, pass string) (backend.User, error) {
 	b.g.mu.Lock()
 	defer b.g.mu.Unlock()
+	b.g.logins++
 	if b.g.badLogin || b.g.imapDown || !strings.EqualFold(user, b.g.Address) || pass != b.g.Password {
 		return nil, backend.ErrInvalidCredentials
 	}

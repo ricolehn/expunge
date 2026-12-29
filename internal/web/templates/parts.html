@@ -1,0 +1,93 @@
+{{define "steps"}}
+<ol class="steps" aria-label="Your progress">
+{{- range .}}
+<li{{if .Done}} class="done"{{else if .Current}} class="now" aria-current="step"{{end}}><span>{{.Name}}{{if .Done}}<span class="hidden"> (done)</span>{{end}}</span></li>
+{{- end}}
+</ol>
+{{end}}
+
+{{define "field"}}
+<div class="field{{if .Bad}} bad{{end}}">
+<label for="{{.Name}}">{{.Label}}{{if not .Required}} <span class="optional">optional</span>{{end}}</label>
+{{- if .Hint}}<p class="hint" id="{{.Name}}-hint">{{.Hint}}</p>{{end}}
+{{- if .Bad}}<p class="error" id="{{.Name}}-error">{{.Bad}}</p>{{end}}
+{{- if eq .Kind "lines"}}
+<textarea id="{{.Name}}" name="{{.Name}}" rows="{{.Rows}}" autocomplete="off" spellcheck="false"{{with .Describe}} aria-describedby="{{.}}"{{end}}{{if .Bad}} aria-invalid="true"{{end}}>
+{{.Value}}</textarea>
+{{- else}}
+<input id="{{.Name}}" name="{{.Name}}" type="{{.Kind}}" value="{{.Value}}" autocomplete="{{.Autocomplete}}"{{if ne .Kind "date"}} maxlength="200" spellcheck="false"{{end}}{{with .Describe}} aria-describedby="{{.}}"{{end}}{{if .Required}} required{{end}}{{if .Bad}} aria-invalid="true"{{end}}>
+{{- end}}
+</div>
+{{end}}
+
+{{define "why"}}
+<section class="why">
+<h2>{{.WhyTitle}}</h2>
+<p>{{.WhyText}}</p>
+</section>
+{{end}}
+
+{{define "meter"}}
+<div class="meter">
+<p><span>{{.Label}}</span><strong>{{.Text}}</strong></p>
+<div role="progressbar" aria-label="{{.Label}}" aria-valuemin="0" aria-valuemax="{{.Total}}" aria-valuenow="{{.Done}}" aria-valuetext="{{.Text}}">
+<svg width="100%" height="12" aria-hidden="true"><rect class="track" width="100%" height="12" rx="6"/>{{if .Done}}<rect class="fill" width="{{printf "%.2f" .Percent}}%" height="12" rx="6"/>{{end}}</svg>
+</div>
+</div>
+{{end}}
+
+{{define "numbers"}}
+<ul class="numbers">
+{{- range .}}
+<li><span class="name">{{.Title}}</span><strong>{{num .Count}}</strong><svg width="100%" height="8" aria-hidden="true"><rect class="track" width="100%" height="8" rx="4"/>{{if .Count}}<rect class="fill" width="{{printf "%.2f" .Percent}}%" height="8" rx="4"/>{{end}}</svg></li>
+{{- end}}
+</ul>
+{{end}}
+
+{{define "groups"}}
+{{- range .}}{{if .Count}}
+<details>
+<summary><span>{{.Title}}</span><span class="count">{{num .Count}}</span></summary>
+<p>{{.Meaning}}</p>
+<ul class="companies{{if .Links}} links{{end}}">
+{{- $links := .Links}}
+{{- range .Items}}
+<li>{{if and $links .URL}}<a href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{.Name}}</a>{{else}}{{.Name}}{{end}}</li>
+{{- end}}
+</ul>
+</details>
+{{- end}}{{end}}
+{{end}}
+
+{{define "mails"}}
+<section>
+<h2>Emails you would get</h2>
+<p>This is a test run, so they are only shown here.</p>
+{{- range .}}
+<details>
+<summary><span>{{.Subject}}</span></summary>
+<pre class="mail">{{linked .Text}}</pre>
+</details>
+{{- end}}
+</section>
+{{end}}
+
+{{define "signature"}}
+<div class="field{{if .AgreeError}} bad{{end}}">
+{{- if .AgreeError}}<p class="error" id="agree-error">{{.AgreeError}}</p>{{end}}
+<label class="tick"><input type="checkbox" name="agree" value="yes"{{if .Agreed}} checked{{end}} required{{if .AgreeError}} aria-invalid="true" aria-describedby="agree-error"{{end}}><span>I have read this and agree.</span></label>
+</div>
+<div class="field{{if .NameError}} bad{{end}}">
+<label for="name">Type your first and last name to sign</label>
+{{- if .NameError}}<p class="error" id="name-error">{{.NameError}}</p>{{end}}
+<input id="name" name="name" type="text" value="{{.Name}}" autocomplete="name" maxlength="400" spellcheck="false" required{{if .NameError}} aria-invalid="true" aria-describedby="name-error"{{end}}>
+</div>
+{{end}}
+
+{{define "start-over"}}
+<details class="quiet">
+<summary><span>Something in my details is wrong</span></summary>
+<p>Your details are partly hidden after you have sent the form, so they can't be corrected one by one. You can empty the form and fill it in again. Nothing has been sent to any company yet.</p>
+<form method="post" action="/start-over"><button class="second">Empty the form and start over</button></form>
+</details>
+{{end}}
